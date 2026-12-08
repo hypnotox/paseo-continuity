@@ -24,9 +24,11 @@
   },
   "devDependencies": {
     "@biomejs/biome": "*",
+    "@getpaseo/plugin": "0.19.3",
     "@types/node": "22",
     "knip": "*",
     "typescript": "*",
-    "vitest": "*"
+    "vitest": "*",
+    "zod": "^4.4.3"
   }
 }

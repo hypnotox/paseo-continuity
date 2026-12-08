@@ -36,3 +36,10 @@ export function parseStatus(value: unknown): AgentStatus | undefined {
   }
   return { agentId, usedTokens, windowTokens, updatedAt };
 }
+
+/**
+ * The status directory relative to the user's home directory. It ignores
+ * `XDG_CACHE_HOME` on purpose: the Paseo daemon and the harness processes must
+ * agree on the location even when their environments differ.
+ */
+export const STATUS_DIRECTORY = [".cache", "paseo-continuity", "agents"] as const;

@@ -1,0 +1,6 @@
+{
+  "id": "paseo-continuity",
+  "name": "Context continuity",
+  "description": "Lets agents compact their own context at a safe point and publishes their context usage for pressure notices.",
+  "requirements": { "paseo": ">=0.19.3" }
+}
