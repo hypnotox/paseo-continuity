@@ -63,7 +63,7 @@ Established with Paseo 0.19.3, Claude Code 2.1.339, Antigravity 1.5.26, Codex 0.
 
 **Plugin mechanics:**
 
-- A tool attached in `agent.open.before` reaches the agent only through Paseo's injected MCP server, so it needs `daemon.mcp.injectIntoAgents`. `appendSystemPrompt` reached all four providers.
+- A tool attached in `agent.open.before` reaches the agent only through Paseo's injected MCP server, so it needs Paseo tools enabled (`daemon.tools.enabled`; the probes set the older `daemon.mcp.injectIntoAgents`). `appendSystemPrompt` reached all four providers.
 - A tool may call `send(text, { activeTurnBehavior: "queue" })` on its own agent: the call resolves at once, and queued messages run after the turn ends, in order, each slash command in its own turn. Plugins otherwise default to `interrupt`. The tool needs no `agent.turn.after` hook to act after the turn.
 - `agent.turn.after` is fire-and-forget and runs after the queue has already started its next delivery. It fires for each compaction turn with `completed`; Codex's out-of-band compaction appears as a turn with ID `autonomous-…`.
 - A tool may archive its own agent mid-turn: the turn ends `canceled` ("Interrupted") within about 2 seconds and the queue is cleared. There is no stop method on the agent handle; `send` with `interrupt`, `reload()`, and `archive()` interrupt.

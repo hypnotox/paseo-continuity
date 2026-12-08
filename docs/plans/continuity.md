@@ -1,0 +1,105 @@
+---
+type: Implementation Plan
+title: Context continuity, first release
+description: Route from an empty repository to compaction, handoff, and context-pressure sensing working end to end on Claude Code, Antigravity, OpenCode, and Codex, in coherent units with their dependencies, early checks, and verification.
+---
+
+# Plan: context continuity, first release
+
+## Basis
+
+- Outcome and done criteria: [the continuity intent](../changes/continuity/intent.md). Done means all four harnesses end to end, built in priority order: Claude Code and Antigravity, then OpenCode, then Codex.
+- Settled architecture: [actions in one Paseo plugin, sensing per harness](../decisions/actions-in-paseo-sensing-per-harness.md) and [turn-end actions through Paseo's queue](../decisions/turn-end-actions-through-paseo-queue.md).
+- Evidence for the mechanisms: the intent's probe findings. Reusable wording and policy: pi-tools' `context-usage`, `compact`, and `handoff` extensions.
+- All verification runs on throwaway homes and the isolated Paseo daemon (AGENTS.md). Antigravity agents started by any Paseo daemon write tool schemas into the user's real `~/.gemini/antigravity-cli/mcp/paseo/`; remove probe-only tool files after each Antigravity check.
+
+## Layout
+
+Paseo compiles a plugin's TypeScript itself and accepts only `index.server.ts`, `index.client.ts`, and modules under `server/`, `client/`, and `shared/` of the plugin directory; `shared/` may not import Node built-ins. Its host modules are `@getpaseo/plugin/*` and `zod`. Hence, at the repository root:
+
+- `paseo-plugin.json` and `index.server.ts`: the Paseo plugin entry.
+- `shared/`: pure code used by the plugin and the hooks: pressure policy, advice wording, the injected-text wrapper, the status-file shape and staleness rule.
+- `server/`: the Paseo plugin's own modules, including status-file writes.
+- `sensing/<harness>/`: hook sources, outside the Paseo build, importing `shared/` and Node built-ins.
+- `dist/`: committed esbuild bundles of the hook entries (not `server/`, which now means the Paseo plugin), with a freshness check in the gate.
+- Harness manifests at the root as in boundary-edit (`.claude-plugin/`, Antigravity's `plugin.json`), with hook declarations that point into `dist/`. The repository must not contain a root `.agents/hooks.json`: Antigravity reads that as workspace configuration for anyone who opens the repository.
+
+`tsconfig.json`, `vitest.config.ts`, `biome.json`, and `knip.json` move from `src/` to these paths in unit 1. `package.json` must keep no `build`, `prepare`, or install-time script, because OpenCode's embedded npm cannot prepare a Git dependency (boundary-edit's harness-loading topic).
+
+## Units
+
+### 1. Shared core and packaging check
+
+- Pressure policy: levels (low, medium at ≥70% or ≥150k tokens, high at ≥80% or ≥200k, critical at ≥90% or ≥250k), the level from used tokens and an optional window size, and the advice line per level in two variants: with the continuity tools, and asking the user to compact. An environment override of the thresholds, so end-to-end checks can reach a level without a long session.
+- Reset after compaction: record when a compaction happened and ignore usage samples not newer than it, so a stale pre-compaction figure cannot re-raise the level.
+- Status-file contract: location keyed by `PASEO_AGENT_ID`, shape (used tokens, window size, update time), staleness rule. The Paseo plugin writes it (`server/`); hooks read it (`sensing/`). Per-agent level state lives in the same directory, and the plugin's cleanup removes both.
+- Injected-text wrapper naming its source, adapted from pi-tools' `<extension-context>`.
+- Packaging spike on the real layout, before units 2–4 rely on it: install the root plugin, with its entry importing the unit 1 core, from a local Git URL on the isolated daemon; load the Claude Code plugin with a hook under `--plugin-dir` and the Antigravity plugin with a hook through `agy plugin install` under a throwaway `HOME`, and check that each harness loads only its own hook declarations. Adjust the layout if any fails.
+- Remove `passWithNoTests` with the first tests. Add manifest validation to the gate (`claude plugin validate .`, `agy plugin validate .`) as boundary-edit does.
+
+Verify with unit tests of the policy, the reset rule, and the status contract.
+
+### 2. Paseo plugin: compaction, guidance, status, permissions
+
+Depends on 1.
+
+- First, force a compaction failure on Claude Code and Antigravity and record what the plugin observes and when. `agent.turn.after` arrives after the continue message has been dispatched, and Antigravity reports compaction as an ordinary completed reply. Choose from that how failure reaches the agent, or record that the neutral continue message suffices, before building recovery.
+- `compact_session({ instructions })` with tagged queue messages, the continue message (carrying the instructions for OpenCode and Codex), the chosen failure handling, and withdrawal when the originating turn is canceled.
+- One pending action per agent in plugin metadata, reconciled when the plugin starts.
+- Guidance through `appendSystemPrompt`, with tool descriptions adapted from pi-tools; the description tells the agent to save durable state where its project keeps it.
+- Self-approval in `agent.permission.before`.
+- Status publisher: subscribe to agent updates and write each agent's status file; remove it with the level state when the agent closes or is archived.
+- On Codex the tool refuses until unit 6.
+
+Verify end to end on the isolated daemon with Claude Code and Antigravity agents, in default and full-access modes: compaction runs after the turn and the agent continues; a stop withdraws the queued messages; a user message queued during the turn is not lost; the status file tracks usage.
+
+### 3. Paseo plugin: handoff
+
+Depends on 2 (pending state, queue tagging). Blocked on the open choice below.
+
+- `handoff_session({ kickoff })`: refuse while live subagents exist; otherwise record the pending action, wait for an idle agent with an empty queue (confirmed by a second read), create the successor with the same provider, model, mode, and thinking level in the same workspace and parent, archive the old agent.
+- Capture the system prompt and MCP servers in metadata from `agent.create.before`, and pass them to the successor when present.
+
+Verify end to end with Claude Code and Antigravity: successor configuration, the agreed handling of a user message queued during the handoff turn, and refusal with a live subagent.
+
+### 4. Claude Code and Antigravity sensing
+
+Depends on 1; built alongside 2 and 3. Its inside-Paseo check needs unit 2's status publisher.
+
+- Claude Code: `PostToolUse` injects on level change; `SessionStart` with `source: "compact"` records the compaction; usage from the status file, else the transcript (deduplicated by message ID, one response behind).
+- Antigravity: `PreInvocation` injects on level change using exactly the documented output fields; a `CHECKPOINT` step records the compaction; usage from the status file, else `transcript.jsonl`.
+- Outside Paseo, level state is keyed by the harness session.
+
+Verify with transcript fixtures trimmed from the probes (including a compaction), then once per harness inside Paseo with the plugin (tool advice, window from the status file) and outside Paseo (user advice, absolute limits).
+
+### 5. OpenCode
+
+Depends on 1, 2, and 3.
+
+- First, check under a throwaway `HOME` and the isolated daemon that an OpenCode plugin loads in the OpenCode server Paseo starts, and how a user installs one there. If it does not, stop and revisit the first ADR with the user.
+- OpenCode plugin: usage from `ctx.session.context()`, the window from `ctx.model.list()`, injection through a session instruction entry on level change, the continuity tools detected from the request's tool list, compaction recorded at `session.compaction.ended`.
+- Verify sensing inside and outside Paseo, and the Paseo plugin's compaction (the continue message carries the instructions) and handoff on OpenCode.
+
+### 6. Codex
+
+Depends on 1, 2, and 3.
+
+- First, under a throwaway `CODEX_HOME`, check that a user-level hook installed with a trust entry written by an external command runs in Codex as Paseo launches it (app-server, not `exec`), and what the trust hash covers. Then decide where the installed hook script lives so its definition, and therefore its trust, stays the same across updates.
+- Paseo plugin: the Codex compaction path (wait for idle and empty, send, wait for the compaction turn, continue, resend a canceled user prompt).
+- Hooks: `PostToolUse` injection, usage from `PostModelRequest` and the rollout, compaction recorded at `PostCompact`; an install command that writes the hook and its trust entry after the user approves.
+- Draft the upstream report about Codex compaction running out of band; filing it is the user's call.
+
+Verify end to end on the isolated daemon: compaction with a user message queued during the turn, handoff, and sensing inside and outside Paseo, including the install command.
+
+### 7. Acceptance, documentation, retirement
+
+Runs alongside each unit for docs; the acceptance pass closes the effort.
+
+- README: what the project does, installation per harness (including enabling Paseo plugins and Paseo tools, `daemon.tools.enabled`, which plugin tools follow), behavior, limits.
+- Acceptance per harness: install by the documented route under isolated homes, lower the thresholds through the override, and run the full loop: a pressure line appears, the agent calls a tool, the action runs, the level resets, work continues.
+- Topics: move the verified harness and Paseo facts from the intent into path-routed topics as their code lands.
+- Activate the ADRs once implementation is verified, then retire the intent and this plan.
+
+## Open choice
+
+**Messages queued during the handoff turn.** Paseo delivers them as soon as the turn ends, before the plugin can act, so they run on the old agent. Either the old agent handles them and the pending handoff is dropped, leaving the agent to ask again with an updated kickoff; or the old agent handles them and the handoff then proceeds with the original kickoff; or the plugin withdraws them when the tool is called and sends them to the successor after the kickoff, which needs an ADR amendment.

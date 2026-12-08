@@ -27,7 +27,7 @@ The user agreed the behavior below (successor configuration, refusal with subage
 
 **Codex waits instead of queuing.** For Codex the plugin waits until the agent is idle with an empty queue, confirmed by a second read, sends `/compact`, waits for the compaction turn to end, and then sends the continue message. A user prompt arriving in the remaining gap would be canceled; the plugin resends its text after compaction.
 
-**Handoff waits for an idle agent with an empty queue.** Then the plugin creates the successor with the kickoff as its first prompt, in the same workspace and under the same parent, moves any user messages still queued to it, and archives the old agent. The successor keeps the provider, model, mode, and thinking level; it gets the old agent's system prompt and MCP servers only if the plugin stored them in metadata when that agent was created.
+**Handoff waits for an idle agent with an empty queue.** Then the plugin creates the successor with the kickoff as its first prompt, in the same workspace and under the same parent, and archives the old agent. What happens to user messages queued during the handoff turn is still open; the plan records the options. The successor keeps the provider, model, mode, and thinking level; it gets the old agent's system prompt and MCP servers only if the plugin stored them in metadata when that agent was created.
 
 **Handoff refuses while the agent has live subagents**, because archiving would archive or detach them; the refusal and the tool description point the agent to compaction instead.
 
