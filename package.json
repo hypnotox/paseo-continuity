@@ -6,6 +6,9 @@
   "license": "AGPL-3.0-only",
   "author": "Josua Müller <hypnotox@pm.me>",
   "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
   "scripts": {
     "format": "biome check --linter-enabled=false --write",
     "format:check": "biome check --linter-enabled=false",
