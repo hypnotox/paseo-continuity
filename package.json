@@ -5,6 +5,10 @@
   "description": "Lets coding agents in long Paseo sessions sense context pressure and compact or hand off at a safe point, across Claude Code, Antigravity, OpenCode, and Codex.",
   "license": "AGPL-3.0-only",
   "author": "Josua Müller <hypnotox@pm.me>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hypnotox/paseo-continuity.git"
+  },
   "type": "module",
   "engines": {
     "node": ">=22.12"
