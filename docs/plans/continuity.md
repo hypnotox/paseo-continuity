@@ -46,7 +46,8 @@ Verify with unit tests of the policy, the reset rule, and the status contract.
 Depends on 1.
 
 - First, force a compaction failure on Claude Code and Antigravity and record what the plugin observes and when. `agent.turn.after` arrives after the continue message has been dispatched, and Antigravity reports compaction as an ordinary completed reply. Choose from that how failure reaches the agent, or record that the neutral continue message suffices, before building recovery.
-- `compact_session({ instructions })` with tagged queue messages, the continue message (carrying the instructions for OpenCode and Codex), the chosen failure handling, and withdrawal when the originating turn is canceled.
+  - Result: a failed compaction ends its turn `completed` on both. Claude Code shows `Error: No messages to compact` in the timeline; Antigravity, before it has advertised its commands, passes `/compact` to the model as plain text. The outcome therefore cannot signal failure, and the continue message is already dispatched when the turn ends. Decision: no separate recovery path; the continue message is neutral and tells the agent that if its conversation was not replaced by a summary, compaction did not run.
+- `compact_session({ instructions })` with tagged queue messages, the neutral continue message (carrying the instructions for OpenCode and Codex), and withdrawal when the originating turn is canceled.
 - One pending action per agent in plugin metadata, reconciled when the plugin starts.
 - Guidance through `appendSystemPrompt`, with tool descriptions adapted from pi-tools; the description tells the agent to save durable state where its project keeps it.
 - Self-approval in `agent.permission.before`.
