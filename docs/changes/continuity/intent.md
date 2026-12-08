@@ -28,7 +28,7 @@ omp is out of scope.
 
 ## Agreed direction
 
-These choices are settled; the mechanisms beneath them still need the probing under [Premises to verify](#premises-to-verify).
+These choices were agreed before probing. [Probe findings](#probe-findings) bear on the sensing and turn-end mechanisms; the architecture brainstorm revisits them.
 
 - **One Paseo plugin performs the actions.** Paseo drives every target harness. The plugin provides agent-callable tools for compaction and handoff (built with `defineAgentTool` and attached in the `agent.open.before` hook), runs them at the end of a turn in `agent.turn.after`, and adds cross-harness guidance through `appendSystemPrompt`.
 - **Compaction** sends `/compact <instructions>` to the agent once its turn has ended, then a message to continue.
@@ -50,22 +50,41 @@ From [pi-tools](https://github.com/hypnotox/pi-tools) (archived):
 
 [boundary-edit](https://github.com/hypnotox/boundary-edit) is the reference for shipping one plugin to several harnesses: repository setup, gates, and packaging. Its `docs/topics/harness-loading.md` records how each harness loads plugins and how to verify that without touching live configuration.
 
-## Premises to verify
+## Probe findings
 
-Mostly from documentation or search results, not from testing. Marked *(observed)* where seen locally rather than read.
+Established with Paseo 0.19.3, Claude Code 2.1.339, Antigravity 1.5.26, Codex 0.174.0, and OpenCode 2.4.5. Method: throwaway agents on an isolated Paseo daemon (`paseo daemon run --home <tmp>`), a throwaway plugin that logged hook events and exposed a test tool, and reading Paseo's source at tag `v0.19.3`. Each compaction test asked the summary to begin with a marker, then asked the agent to quote its summary's first line.
 
-- **Paseo plugins** ([reference](https://paseo.sh/docs/plugins/reference.md), [hooks](https://paseo.sh/docs/plugins/hooks), [SDK reference](https://paseo.sh/docs/sdk/reference)): tool handlers get an SDK that can create agents and send prompts; `agent.turn.after` reports `completed`, `failed`, or `canceled`. The docs do not cover archiving or interrupting agents, triggering compaction, idle events, or per-agent context usage, and `paseo inspect` shows `LastUsage` as zeros *(observed)*. The SDK reference, the rest of the plugin reference, and Paseo's built-in `/paseo-handoff` skill are unread; the skill may already cover part of handoff.
-- **`/compact` pass-through:** Paseo's Antigravity provider treats `compact` as a native agy command and passes it through ACP *(observed in the provider source)*. Whether the Claude, Codex, and OpenCode providers pass `/compact <instructions>` through is unknown.
-- **Claude Code:** hooks receive `transcript_path`, and usage is input + cache read + cache creation tokens of the last assistant message. `UserPromptSubmit`, `PostToolUse`, and `SessionStart` can inject `additionalContext`; `SessionStart` with the `compact` matcher can restore a checkpoint. Hooks do not receive the window size, and the model cannot trigger `/compact` itself.
-- **Antigravity:** `hooks.json` supports `SessionStart`, `PreToolUse`, `PostToolUse`, `PreInvocation`, `PostInvocation`, and `Stop`, which inject a `systemMessage` or `userMessage`. There are no compaction hooks ([#1317](https://github.com/google-antigravity/antigravity-cli/issues/1317), [#1442](https://github.com/google-antigravity/antigravity-cli/issues/1442)). Whether hook input carries token usage or a transcript path is unknown, and agy's sensing design depends on it. [antigravity-kit](https://github.com/vittoriocompagno/antigravity-kit) compacts by sending `/compact` over `agy acp --stdio`.
-- **Codex:** [hooks](https://developers.openai.com/codex/hooks) resemble Claude Code's, including `PreCompact`, `PostCompact`, and `SessionStart` with a `^compact$` matcher.
-- **OpenCode:** plugins run in-process, and its SDK can summarize a session. Hook names are unchecked.
+**Paseo reports per-agent context usage.** `paseo.agents.ref(id).lastUsage` carries `contextWindowUsedTokens` and `contextWindowMaxTokens` for all four providers; a tool handler can read it for its own agent mid-turn. The CLI's `paseo inspect` omits both fields. The daemon keeps `lastUsage` only in memory: it is empty after a daemon restart and, for OpenCode, until the first model step of a session ends. Claude and Codex update it per model request, OpenCode per step, Antigravity on ACP `usage_update`.
+
+**`/compact <instructions>` sent through Paseo:**
+
+| Provider | What Paseo does | Instructions honored | Queued behind a running turn |
+|---|---|---|---|
+| Claude | passes the text to Claude Code, which compacts natively | yes | yes; compaction is its own turn |
+| Antigravity | passes the text to agy over ACP, which compacts natively; the timeline shows a reply, not a compaction item | yes | yes; compaction is its own turn |
+| OpenCode | calls its session compaction API | no, dropped | yes; compaction is its own turn |
+| Codex | calls `thread/compact/start` out of band | no, dropped | no: it runs at once, cancels the running turn, and a message queued behind it fails with `ActiveTurnNotSteerable` |
+
+**Plugin mechanics:**
+
+- A tool attached in `agent.open.before` reaches the agent only through Paseo's injected MCP server, so it needs `daemon.mcp.injectIntoAgents`. `appendSystemPrompt` reached all four providers.
+- A tool may call `send(text, { activeTurnBehavior: "queue" })` on its own agent: the call resolves at once, and queued messages run after the turn ends, in order, each slash command in its own turn. Plugins otherwise default to `interrupt`. The tool needs no `agent.turn.after` hook to act after the turn.
+- `agent.turn.after` is fire-and-forget and runs after the queue has already started its next delivery. It fires for each compaction turn with `completed`; Codex's out-of-band compaction appears as a turn with ID `autonomous-…`.
+- A tool may archive its own agent mid-turn: the turn ends `canceled` ("Interrupted") within about 2 seconds and the queue is cleared. There is no stop method on the agent handle; `send` with `interrupt`, `reload()`, and `archive()` interrupt.
+- The SDK can create agents with any provider, model, mode, and initial prompt. Paseo's own provider switch keeps an agent's identity and gives the new session a `<chat-history-summary>` of recent timeline rows, but plugins cannot call it.
+- Paseo's `/paseo-handoff` skill only guides an agent to write a briefing and call `create_agent`; it neither retires the old agent nor senses pressure.
+
+**Harness hooks**, for sessions outside Paseo:
+
+- Antigravity hook input carries `transcriptPath` (`…/brain/<conversationId>/.system_generated/logs/transcript_full.jsonl`) on every event, but no token usage or window size. Model responses in the sibling `transcript.jsonl` carry `input_tokens`, `cache_read_tokens`, and `output_tokens`. Workspace hooks live in `.agents/hooks.json`; injected `systemMessage` and `userMessage` steps stay in the history ([hooks documentation](https://antigravity.google/docs/hooks.md)).
+- Antigravity has no compaction hooks ([#1317](https://github.com/google-antigravity/antigravity-cli/issues/1317), [#1442](https://github.com/google-antigravity/antigravity-cli/issues/1442)).
+- Not probed, from documentation only: Claude Code hooks receive `transcript_path` but not the window size, can inject `additionalContext` from `UserPromptSubmit`, `PostToolUse`, and `SessionStart`, and the `compact` matcher on `SessionStart` can restore a checkpoint. [Codex hooks](https://developers.openai.com/codex/hooks) are similar and add `PreCompact` and `PostCompact`. OpenCode runs plugins in-process; its hook names are unchecked.
 
 ## Open questions
 
 To settle with the user after probing:
 
-- Inject pressure through per-harness hooks, or through the plugin if Paseo can obtain usage?
+- Paseo can obtain usage, so how does the plugin bring pressure to the agent's attention, given that `appendSystemPrompt` applies only when a session opens?
 - What format do the checkpoint and kickoff take, and where do they live? AWF effort memory is a candidate.
 - What is the fallback when a provider does not pass `/compact` through?
 - Which model and harness does the successor use after a handoff?
