@@ -1,6 +1,6 @@
 # Agent guide
 
-`paseo-continuity` lets coding agents in long sessions sense context pressure and compact or hand off at a safe point. One Paseo plugin performs compaction and handoff across harnesses, and small per-harness hooks sense context usage. Targets, in priority order: Claude Code and Antigravity, then OpenCode, then Codex; omp is out of scope. The project is in early design: the direction is agreed, the architecture is open, and nothing is implemented yet. [The continuity intent](docs/changes/continuity/intent.md) holds the agreed direction and open questions. Own correctness across the target harnesses and contributor guidance as well as the immediate change.
+`paseo-continuity` lets coding agents in long sessions sense context pressure and compact or hand off at a safe point. One Paseo plugin performs compaction and handoff across harnesses, and small per-harness hooks sense context usage. Targets, in priority order: Claude Code and Antigravity, then OpenCode, then Codex; omp is out of scope. The project is pre-release and being built from [the continuity plan](docs/plans/continuity.md); the architecture is in `docs/decisions/` and the outcome in [the continuity intent](docs/changes/continuity/intent.md). Own correctness across the target harnesses and contributor guidance as well as the immediate change.
 
 ## Repository rules
 

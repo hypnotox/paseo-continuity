@@ -19,7 +19,7 @@ A level is reached at a fraction of the context window or at an absolute token c
 
 ## Announcements and reset
 
-`observe` announces a level only when it changes, because the harnesses store the inserted line in the transcript and repeating it costs context. The initial low level is never announced. After a compaction, `afterCompaction` resets to low without an announcement, and samples produced at or before the compaction time are ignored: usage read just afterwards can still show the old figure and would re-raise the level. A sample's time is when the harness or Paseo produced the usage, not when the hook read it.
+`observe` announces a level only when it changes, because the harnesses store the inserted line in the transcript and repeating it costs context. The initial low level is never announced. After a compaction, `afterCompaction` resets to low without an announcement, and samples produced at or before the compaction time are ignored: usage read just afterwards can still show the old figure and would re-raise the level. A sample's time is when the harness or Paseo produced the usage, not when the hook read it; for status files it is when the plugin saw the usage change.
 
 ## Advice
 
@@ -27,4 +27,4 @@ A level is reached at a fraction of the context window or at an absolute token c
 
 ## Status files
 
-`shared/status.ts` defines the file the Paseo plugin writes per agent ([Paseo plugin](paseo-plugin.md)): agent ID, used tokens, window size when known, and update time. `statusFileName` rejects IDs that could leave the directory, and `parseStatus` rejects anything malformed, so a hook falls back to its harness's own data.
+`shared/status.ts` defines the file the Paseo plugin writes per agent ([Paseo plugin](paseo-plugin.md)): agent ID, used tokens, window size when known, and when the plugin saw that usage. `statusFileName` rejects IDs that could leave the directory, and `parseStatus` rejects anything malformed, so a hook falls back to its harness's own data.

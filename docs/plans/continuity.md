@@ -18,7 +18,7 @@ description: Route from an empty repository to compaction, handoff, and context-
 Paseo compiles a plugin's TypeScript itself and accepts only `index.server.ts`, `index.client.ts`, and modules under `server/`, `client/`, and `shared/` of the plugin directory; `shared/` may not import Node built-ins. Its host modules are `@getpaseo/plugin/*` and `zod`. Hence, at the repository root:
 
 - `paseo-plugin.json` and `index.server.ts`: the Paseo plugin entry.
-- `shared/`: pure code used by the plugin and the hooks: pressure policy, advice wording, the injected-text wrapper, the status-file shape and staleness rule.
+- `shared/`: pure code used by the plugin and the hooks: pressure policy, advice wording, the injected-text wrapper, the status-file shape. A lint rule keeps Node built-ins out.
 - `server/`: the Paseo plugin's own modules, including status-file writes.
 - `sensing/<harness>/`: hook sources, outside the Paseo build, importing `shared/` and Node built-ins.
 - `dist/`: committed esbuild bundles of the hook entries (not `server/`, which now means the Paseo plugin), with a freshness check in the gate.
@@ -47,12 +47,12 @@ Depends on 1.
 
 - First, force a compaction failure on Claude Code and Antigravity and record what the plugin observes and when. `agent.turn.after` arrives after the continue message has been dispatched, and Antigravity reports compaction as an ordinary completed reply. Choose from that how failure reaches the agent, or record that the neutral continue message suffices, before building recovery.
   - Result: a failed compaction ends its turn `completed` on both. Claude Code shows `Error: No messages to compact` in the timeline; Antigravity, before it has advertised its commands, passes `/compact` to the model as plain text. The outcome therefore cannot signal failure, and the continue message is already dispatched when the turn ends. Decision: no separate recovery path; the continue message is neutral and tells the agent that if its conversation was not replaced by a summary, compaction did not run.
-- `compact_session({ instructions })` with tagged queue messages, the neutral continue message (carrying the instructions for OpenCode and Codex), and withdrawal when the originating turn is canceled.
-- One pending action per agent in plugin metadata, reconciled when the plugin starts.
+- `compact_session({ instructions })` with tagged queue messages, the neutral continue message (carrying the instructions for OpenCode and Codex), and withdrawal when a stop holds the queue, including a stop that arrives while the tool is still queuing.
+- One pending action per agent in plugin metadata; an entry whose messages have left the queue is stale and replaced.
 - Guidance through `appendSystemPrompt`, with tool descriptions adapted from pi-tools; the description tells the agent to save durable state where its project keeps it.
 - Self-approval in `agent.permission.before`.
 - Status publisher: subscribe to agent updates and write each agent's status file; remove it with the level state when the agent closes or is archived.
-- On Codex the tool refuses until unit 6.
+- Codex agents get neither the tool nor the guidance until unit 6.
 
 Verify end to end on the isolated daemon with Claude Code and Antigravity agents, in default and full-access modes: compaction runs after the turn and the agent continues; a stop withdraws the queued messages; a user message queued during the turn is not lost; the status file tracks usage.
 

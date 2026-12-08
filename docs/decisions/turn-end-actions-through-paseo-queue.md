@@ -23,7 +23,7 @@ An agent calls `compact_session` or `handoff_session` from inside its own turn. 
 
 The user agreed the behavior below (successor configuration, refusal with subagents, instructions in the continue message); the mechanisms follow the probe evidence.
 
-**Compaction queues two messages.** `compact_session({ instructions })` queues `/compact <instructions>` and then a continue message, tagged with the plugin's own message IDs. The queue delivers them after the turn in order, with no turn-end hook involved. For providers that drop instructions, the continue message carries them. The continue message stays true if compaction failed and tells the agent how to tell: a failed compaction still ends its turn as completed, so the plugin cannot detect it reliably. If the originating turn is canceled, the plugin withdraws both messages, because Paseo would otherwise hold them and run them after the user's next prompt.
+**Compaction queues two messages.** `compact_session({ instructions })` queues `/compact <instructions>` and then a continue message, tagged with the plugin's own message IDs. The queue delivers them after the turn in order, with no turn-end hook involved. For providers that drop instructions, the continue message carries them. The continue message stays true if compaction failed and tells the agent how to tell: a failed compaction still ends its turn as completed, so the plugin cannot detect it reliably. If the originating turn is stopped, the plugin withdraws both messages, because Paseo holds the queue after a stop and would run them after the user's next prompt; a cancellation that releases the queue, such as an interrupting message, lets the compaction run.
 
 **Codex waits instead of queuing.** For Codex the plugin waits until the agent is idle with an empty queue, confirmed by a second read, sends `/compact`, waits for the compaction turn to end, and then sends the continue message. A user prompt arriving in the remaining gap would be canceled; the plugin resends its text after compaction.
 
@@ -33,9 +33,9 @@ The user agreed the behavior below (successor configuration, refusal with subage
 
 **Handoff refuses while the agent has live subagents**, because archiving would archive or detach them; the refusal and the tool description point the agent to compaction instead.
 
-**One pending action per agent, recorded in its plugin metadata**, so a restarted plugin can finish or drop it instead of leaving an agent idle and waiting.
+**One pending action per agent, recorded in its plugin metadata**, so a request can be settled at the turn end and a second request refused; an entry whose messages have left the queue counts as stale, because a restarted plugin can miss the turn end that would have cleared it.
 
-**Every text the plugin or a sensing hook inserts is wrapped in explicit opening and closing tags** that name its source, such as `<paseo-continuity source="compact">…</paseo-continuity>`, including the continue message, notices, recovery text, pressure lines, and the frame around a successor's kickoff. The agent must be able to tell inserted context from user and harness text at a glance; an agent-written kickoff stays intact inside its wrapper.
+**Every text the plugin or a sensing hook inserts is wrapped in explicit opening and closing tags** that name its source, such as `<inserted-context source="paseo-continuity/compact">…</inserted-context>`, including the continue message, notices, pressure lines, and the frame around a successor's kickoff. The agent must be able to tell inserted context from user and harness text at a glance; an agent-written kickoff stays intact inside its wrapper.
 
 **The plugin approves its own tools** from `agent.permission.before`, because Claude Code's default mode and Codex's `auto` mode would otherwise prompt and stall unattended work.
 

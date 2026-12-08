@@ -16,7 +16,7 @@ Agents in long, continuous sessions fill their context window, and the harness t
 
 - An agent sees its context pressure as it rises, with advice suited to the level.
 - At a safe point it can start compaction with instructions for what to preserve, or a handoff to a fresh agent with a kickoff prompt.
-- The action runs only once the agent's turn has settled, and work continues afterwards without the user stepping in, with recovery text if anything fails.
+- The action runs only once the agent's turn has settled, and work continues afterwards without the user stepping in. A failed compaction cannot be detected reliably, so the continue message tells the agent how to recognize one.
 
 Done means all four harnesses work end to end: Claude Code, Antigravity (`agy`), OpenCode, and Codex. Work proceeds in that priority order, Claude Code and Antigravity first. omp is out of scope.
 
