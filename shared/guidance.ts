@@ -10,6 +10,15 @@ export const COMPACT_TOOL_DESCRIPTION = [
   "Call it alone, then end your turn: compaction starts when the turn ends.",
 ].join(" ");
 
+export const HANDOFF_TOOL_DESCRIPTION = [
+  "Replace this agent with a fresh one once your current turn ends: a successor with the same provider, model, mode, and thinking level starts in the same workspace with your kickoff as its first prompt, and this agent is archived.",
+  "Prefer it when a fresh conversation serves the work better than a summary; use compact_session to keep this session.",
+  "Before calling, save durable state (decisions, progress, next steps) wherever your project keeps it.",
+  "The kickoff must let an agent without this conversation continue: the goal, the current state, where durable state lives, the next step, and constraints. Refer to files and documents rather than retelling them.",
+  "It is refused while you have subagents that are not archived or messages queued for you, and any message that reaches you before the handoff runs cancels it.",
+  "Call it alone, then end your turn: the handoff starts when the turn ends.",
+].join(" ");
+
 /** The system-prompt guidance for an agent that has the given tools. */
 export function systemGuidance(tools: readonly ContinuityToolName[]): string {
   const lines = [
@@ -19,6 +28,11 @@ export function systemGuidance(tools: readonly ContinuityToolName[]): string {
   if (tools.includes("compact_session")) {
     lines.push(
       "When advised to reduce context, finish or reach a safe checkpoint, save durable state where your project keeps it, then call compact_session to keep working in this session.",
+    );
+  }
+  if (tools.includes("handoff_session")) {
+    lines.push(
+      "Call handoff_session instead when a fresh agent would serve the remaining work better than a summary; it is unavailable while you have subagents that are not archived.",
     );
   }
   return lines.join("\n");
@@ -42,4 +56,53 @@ export function continueAfterCompaction(instructions: string | undefined): strin
     );
   }
   return insertedContext("compact", lines.join("\n"));
+}
+
+/** Why a requested handoff did not happen; the old agent stays active. */
+export type HandoffCancellation =
+  | { readonly reason: "messages" }
+  | { readonly reason: "subagents" }
+  | { readonly reason: "stopped" }
+  | { readonly reason: "failed"; readonly error: string };
+
+function cancellationCause(cancellation: HandoffCancellation): string {
+  switch (cancellation.reason) {
+    case "messages":
+      return "messages reached you before it ran";
+    case "subagents":
+      return "you have subagents that are not archived, which archiving this agent would archive or detach. Archive finished subagents, let running ones finish, or use compact_session";
+    case "stopped":
+      return "your turn was stopped or interrupted before it ran";
+    case "failed":
+      return `it failed: ${cancellation.error}`;
+  }
+}
+
+/**
+ * The notice an agent gets when its handoff is canceled. It goes ahead of
+ * queued messages where they can be resent unchanged, so the agent reads why
+ * before it answers.
+ */
+export function handoffCanceled(cancellation: HandoffCancellation): string {
+  const cause = cancellationCause(cancellation);
+  return insertedContext(
+    "handoff",
+    `The handoff you requested with handoff_session was canceled because ${cause}. You remain the active agent. Call handoff_session again with an updated kickoff if a handoff is still right.`,
+  );
+}
+
+/** The successor's first prompt: the predecessor's kickoff, intact inside the frame. */
+export function successorKickoff(predecessorId: string, kickoff: string): string {
+  return insertedContext(
+    "handoff",
+    `You succeed agent ${predecessorId}, which handed its work to you with handoff_session and is being archived. Its kickoff follows.\n\n${kickoff}`,
+  );
+}
+
+/** The notice for an old agent that its successor took over but archiving it failed. */
+export function handoffArchiveFailed(successorId: string, error: string): string {
+  return insertedContext(
+    "handoff",
+    `Your handoff ran: agent ${successorId} took over with your kickoff. Archiving this agent failed (${error}), so it is still open. Do not continue the task here; the user can archive this agent.`,
+  );
 }

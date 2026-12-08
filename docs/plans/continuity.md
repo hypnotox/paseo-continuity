@@ -62,7 +62,9 @@ Depends on 2 (pending state, queue tagging).
 
 - `handoff_session({ kickoff })`: refuse while live subagents exist; otherwise record the pending action, wait for an idle agent with an empty queue (confirmed by a second read), create the successor with the same provider, model, mode, and thinking level in the same workspace and parent, archive the old agent.
 - Cancellation by queued user messages: refuse when user items are already queued at the call; while a handoff is pending, watch the queue, and on a user item cancel the handoff and put the wrapped cancellation notice ahead of the user's messages. Whether that means withdrawing and re-sending the user items with the notice prepended (keeping attachments), or another queue operation, is settled by a check at the start of this unit.
-- Capture the system prompt and MCP servers in metadata from `agent.create.before`, and pass them to the successor when present.
+  - Result: the queue API offers only withdrawal and promotion to interrupt or steer, so the plugin withdraws the waiting messages and sends them again, the first with the notice in front, keeping attachments. Paseo records the plugin's own sends as user messages, so the plugin's messages are told apart by their ID prefix. Verified on Claude Code and Antigravity.
+  - Review follow-up: any message that reaches the agent cancels the handoff, including a steered message (Paseo's app steers by default on Claude Code), detected through the agent's last user message time; a stopped, interrupted, or failed turn cancels it with a notice. Messages that a resend would change stay in place, with the notice queued after them. Verified on Claude Code (queued, steered) and Antigravity (queued).
+- Capture the system prompt, MCP servers, and tool policy in metadata from `agent.create.before`, and pass them to the successor when present.
 
 Verify end to end with Claude Code and Antigravity: successor configuration, cancellation by a user message queued during the handoff turn (notice before the message, no handoff), and refusal with a live subagent.
 

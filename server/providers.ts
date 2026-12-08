@@ -1,8 +1,8 @@
 /**
- * Provider behavior that differs for compaction. Codex runs `/compact` at once
- * even when queued, so it needs its own path and gets no tools until then.
+ * Whether agents of a provider get the continuity tools. Codex runs `/compact`
+ * at once even when queued, so it needs its own path and gets none until then.
  */
-export function supportsQueuedCompaction(provider: string): boolean {
+export function hasContinuityTools(provider: string): boolean {
   return provider !== "codex";
 }
 

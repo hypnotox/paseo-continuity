@@ -7,24 +7,19 @@ import {
 } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { COMPACT_TOOL_DESCRIPTION, continueAfterCompaction } from "../shared/guidance.ts";
-import { type PendingAction, pendingMetadata, readPending } from "./pending.ts";
+import { OWN_MESSAGE_PREFIX, pendingConflict, pendingMetadata, readPending } from "./pending.ts";
 import { dropsCompactionInstructions } from "./providers.ts";
 
 /** The parts of Paseo's agent handle that compaction uses; tests substitute it. */
 export type CompactionAgent = Pick<
   PaseoAgentHandle,
-  "metadata" | "refresh" | "setMetadata" | "send"
+  "metadata" | "activeTurn" | "refresh" | "setMetadata" | "send"
 > & {
   readonly queue: Pick<PaseoAgentHandle["queue"], "list" | "withdraw">;
 };
 
 function refusal(text: string): AgentToolResult {
   return { text, isError: true };
-}
-
-async function isStillQueued(agent: CompactionAgent, pending: PendingAction): Promise<boolean> {
-  const { items } = await agent.queue.list();
-  return items.some((item) => pending.messageIds.includes(item.id));
 }
 
 async function withdraw(agent: CompactionAgent, messageIds: readonly string[]): Promise<void> {
@@ -43,14 +38,11 @@ export async function requestCompaction(
   signal: AbortSignal,
 ): Promise<AgentToolResult> {
   await agent.refresh();
-  const existing = readPending(agent.metadata);
-  // An entry whose messages left the queue is stale: a plugin restart missed its turn end.
-  if (existing !== undefined && (await isStillQueued(agent, existing))) {
-    return refusal("A compaction is already queued. End your turn to let it run.");
-  }
+  const conflict = await pendingConflict(agent);
+  if (conflict !== undefined) return refusal(conflict);
   const messageIds = [
-    `paseo-continuity-compact-${randomUUID()}`,
-    `paseo-continuity-continue-${randomUUID()}`,
+    `${OWN_MESSAGE_PREFIX}compact-${randomUUID()}`,
+    `${OWN_MESSAGE_PREFIX}continue-${randomUUID()}`,
   ] as const;
   // Record first, so a turn canceled while the messages are being queued can withdraw them.
   await agent.setMetadata(pendingMetadata({ kind: "compact", messageIds }));
@@ -66,7 +58,7 @@ export async function requestCompaction(
   // A stop during the sends may have settled the turn before these messages were queued.
   await agent.refresh();
   const recorded = readPending(agent.metadata);
-  if (signal.aborted || recorded?.messageIds[0] !== messageIds[0]) {
+  if (signal.aborted || recorded?.kind !== "compact" || recorded.messageIds[0] !== messageIds[0]) {
     await withdraw(agent, messageIds);
     return refusal("The turn was stopped, so compaction was not queued.");
   }
@@ -86,7 +78,7 @@ export async function settleCompaction(
 ): Promise<void> {
   await agent.refresh();
   const pending = readPending(agent.metadata);
-  if (pending === undefined) return;
+  if (pending?.kind !== "compact") return;
   await agent.setMetadata(pendingMetadata(null));
   if (outcome.kind !== "canceled") return;
   const { held } = await agent.queue.list();

@@ -1,6 +1,7 @@
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { describe, expect, it } from "vitest";
 import { type CompactionAgent, requestCompaction, settleCompaction } from "../server/compaction.ts";
+import { pendingMetadata } from "../server/pending.ts";
 
 interface Sent {
   readonly text: string;
@@ -97,6 +98,21 @@ describe("requestCompaction", () => {
     expect(agent.state.queue[0]?.text).toBe("/compact again");
   });
 
+  it("refuses while a handoff is pending for the running turn", async () => {
+    const agent = fakeAgent();
+    const handoff = {
+      kind: "handoff",
+      turnId: "turn-1",
+      kickoff: "next",
+      userMessageAt: null,
+    } as const;
+    await agent.setMetadata(pendingMetadata(handoff));
+    Object.assign(agent, { activeTurn: { turnId: "turn-1", startedAt: null } });
+    const result = await requestCompaction(asAgent(agent), "claude", "keep", live());
+    expect(result.isError).toBe(true);
+    expect(agent.state.queue).toEqual([]);
+  });
+
   it("withdraws its messages when the turn was stopped while they were sent", async () => {
     const stop = new AbortController();
     const agent = fakeAgent({
@@ -126,6 +142,19 @@ describe("settleCompaction", () => {
     agent.state.held = true;
     await settleCompaction(asAgent(agent), { kind: "canceled", reason: "stopped" });
     expect(agent.state.queue.map((sent) => sent.text)).toEqual(["a user message"]);
+  });
+
+  it("leaves a pending handoff to the handoff coordinator", async () => {
+    const agent = fakeAgent();
+    const handoff = {
+      kind: "handoff",
+      turnId: "turn-1",
+      kickoff: "next",
+      userMessageAt: null,
+    } as const;
+    await agent.setMetadata(pendingMetadata(handoff));
+    await settleCompaction(asAgent(agent), { kind: "completed" });
+    expect(agent.state.metadata).toEqual(pendingMetadata(handoff));
   });
 
   it("keeps the messages when a cancellation released the queue", async () => {
