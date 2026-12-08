@@ -1,7 +1,7 @@
 ---
 type: Change Intent
 title: Context continuity for long agent sessions
-description: Why and how agents driven by Paseo should sense context pressure and compact or hand off on their own, which harnesses are targeted, what direction is settled, and which premises and questions remain open before the architecture is designed.
+description: Why and how agents driven by Paseo should sense context pressure and compact or hand off on their own, which harnesses are targeted, the agreed architecture, what probing established, and what remains open.
 ---
 
 # Intent: context continuity for long agent sessions
@@ -18,23 +18,17 @@ Agents in long, continuous sessions fill their context window, and the harness t
 - At a safe point it can start compaction with instructions for what to preserve, or a handoff to a fresh agent with a kickoff prompt.
 - The action runs only once the agent's turn has settled, and work continues afterwards without the user stepping in, with recovery text if anything fails.
 
-Target harnesses, in priority order:
-
-1. Claude Code and Antigravity (`agy`).
-2. OpenCode.
-3. Codex, as a nice-to-have.
-
-omp is out of scope.
+Done means all four harnesses work end to end: Claude Code, Antigravity (`agy`), OpenCode, and Codex. Work proceeds in that priority order, Claude Code and Antigravity first. omp is out of scope.
 
 ## Agreed direction
 
-These choices were agreed before probing. [Probe findings](#probe-findings) bear on the sensing and turn-end mechanisms; the architecture brainstorm revisits them.
+Agreed with the user after probing; [Probe findings](#probe-findings) hold the evidence.
 
-- **One Paseo plugin performs the actions.** Paseo drives every target harness. The plugin provides agent-callable tools for compaction and handoff (built with `defineAgentTool` and attached in the `agent.open.before` hook), runs them at the end of a turn in `agent.turn.after`, and adds cross-harness guidance through `appendSystemPrompt`.
-- **Compaction** sends `/compact <instructions>` to the agent once its turn has ended, then a message to continue.
-- **Handoff** creates a successor agent with the kickoff as its first prompt, possibly in another harness or model, then retires the old one.
-- **Sensing defaults to small per-harness hooks**, because Paseo appears not to expose per-agent context usage. Each harness gets a hook that injects a pressure line when the level changes. Hook-injected text stays in the transcript, so a hook must not inject it on every request. If probing shows Paseo can obtain usage, revisit this under the first open question.
-- **One repository**, not one per harness, holds the plugin, the shared policy and wording, and every harness's sensing hook.
+- **One Paseo plugin performs the actions** and adds cross-harness guidance through `appendSystemPrompt`. It stores nothing durable: tool descriptions tell the agent to save durable state where its project keeps it before acting.
+- **`compact_session({ instructions })`** queues `/compact <instructions>` and then a message to continue on its own agent, so both run in order once the turn ends. Where a provider drops the instructions (OpenCode, Codex), the continue message carries them. Codex runs `/compact` at once instead of queuing it, so for Codex the plugin sends only after the turn has ended.
+- **`handoff_session({ kickoff })`** records the request. Once the turn has ended, the plugin creates a successor with the kickoff as its first prompt, in the same workspace and under the same parent, then archives the old agent. The successor uses the same provider, model, mode, and thinking level; choosing another is out of scope for now.
+- **Sensing lives in separate harness plugins**, one per harness, whose hooks compute pressure from the harness's own data and inject one line only when the level changes, since injected text stays in the transcript. The Paseo plugin passes the context window size to the harness through the environment, because hooks do not receive it; the absolute token limits apply without it. The harness plugins also work in sessions started outside Paseo, where the advice asks the user to compact instead of naming tools that are not there.
+- **One repository**, not one per harness, holds the Paseo plugin, the shared policy and wording, and every harness plugin.
 
 Probing follows the isolation rules in [AGENTS.md](../../../AGENTS.md#repository-rules).
 
@@ -82,11 +76,6 @@ Established with Paseo 0.19.3, Claude Code 2.1.339, Antigravity 1.5.26, Codex 0.
 
 ## Open questions
 
-To settle with the user after probing:
-
-- Paseo can obtain usage, so how does the plugin bring pressure to the agent's attention, given that `appendSystemPrompt` applies only when a session opens?
-- What format do the checkpoint and kickoff take, and where do they live? AWF effort memory is a candidate.
-- What is the fallback when a provider does not pass `/compact` through?
-- Which model and harness does the successor use after a handoff?
-- How should sessions started outside Paseo behave?
-- What counts as done for a first release: Claude Code and Antigravity end to end?
+- How do OpenCode and Codex hooks or plugins expose token usage and inject text mid-turn? Not probed yet; sensing for them depends on it.
+- How does a sensing hook learn the window size when no Paseo plugin set it, outside Paseo?
+- Does Codex report fresh usage after compaction, and does OpenCode's compaction step report a misleading pre-compaction figure?
