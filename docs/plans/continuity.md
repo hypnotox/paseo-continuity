@@ -24,6 +24,8 @@ Paseo compiles a plugin's TypeScript itself and accepts only `index.server.ts`, 
 - `dist/`: committed esbuild bundles of the hook entries (not `server/`, which now means the Paseo plugin), with a freshness check in the gate.
 - Harness manifests at the root as in boundary-edit (`.claude-plugin/`, Antigravity's `plugin.json`), with hook declarations that point into `dist/`. The repository must not contain a root `.agents/hooks.json`: Antigravity reads that as workspace configuration for anyone who opens the repository.
 
+The unit 1 spike verified this layout with Paseo 0.19.3, Claude Code 2.1.339, and Antigravity 1.5.26: Paseo installed the root plugin from a Git URL and compiled an entry importing `shared/` and `server/` modules with `.ts` extensions; Claude Code ran only the hooks in `hooks/hooks.json`; Antigravity read plugin hooks only from the root `hooks.json`, and its validator advises relative `./dist/…` commands over `${PLUGIN_ROOT}`, which older versions do not set.
+
 `tsconfig.json`, `vitest.config.ts`, `biome.json`, and `knip.json` move from `src/` to these paths in unit 1. `package.json` must keep no `build`, `prepare`, or install-time script, because OpenCode's embedded npm cannot prepare a Git dependency (boundary-edit's harness-loading topic).
 
 ## Units
@@ -32,10 +34,10 @@ Paseo compiles a plugin's TypeScript itself and accepts only `index.server.ts`, 
 
 - Pressure policy: levels (low, medium at ≥70% or ≥150k tokens, high at ≥80% or ≥200k, critical at ≥90% or ≥250k), the level from used tokens and an optional window size, and the advice line per level in two variants: with the continuity tools, and asking the user to compact. An environment override of the thresholds, so end-to-end checks can reach a level without a long session.
 - Reset after compaction: record when a compaction happened and ignore usage samples not newer than it, so a stale pre-compaction figure cannot re-raise the level.
-- Status-file contract: location keyed by `PASEO_AGENT_ID`, shape (used tokens, window size, update time), staleness rule. The Paseo plugin writes it (`server/`); hooks read it (`sensing/`). Per-agent level state lives in the same directory, and the plugin's cleanup removes both.
+- Status-file contract: location keyed by `PASEO_AGENT_ID`, and shape (used tokens, window size, update time). No staleness rule: the plugin removes an agent's file when the agent closes or is archived and all files when it is disabled, and agents do not outlive the daemon. The Paseo plugin writes it (`server/`); hooks read it (`sensing/`). Per-agent level state lives in the same directory, and the plugin's cleanup removes both.
 - Injected-text wrapper: explicit opening and closing tags naming the source, used by every message and line the plugin or a hook inserts; adapted from pi-tools' `<extension-context>`.
 - Packaging spike on the real layout, before units 2–4 rely on it: install the root plugin, with its entry importing the unit 1 core, from a local Git URL on the isolated daemon; load the Claude Code plugin with a hook under `--plugin-dir` and the Antigravity plugin with a hook through `agy plugin install` under a throwaway `HOME`, and check that each harness loads only its own hook declarations. Adjust the layout if any fails.
-- Remove `passWithNoTests` with the first tests. Add manifest validation to the gate (`claude plugin validate .`, `agy plugin validate .`) as boundary-edit does.
+- Remove `passWithNoTests` with the first tests.
 
 Verify with unit tests of the policy, the reset rule, and the status contract.
 
@@ -70,6 +72,8 @@ Depends on 1; built alongside 2 and 3. Its inside-Paseo check needs unit 2's sta
 - Claude Code: `PostToolUse` injects on level change; `SessionStart` with `source: "compact"` records the compaction; usage from the status file, else the transcript (deduplicated by message ID, one response behind).
 - Antigravity: `PreInvocation` injects on level change using exactly the documented output fields; a `CHECKPOINT` step records the compaction; usage from the status file, else `transcript.jsonl`.
 - Outside Paseo, level state is keyed by the harness session.
+
+Add manifest validation to the gate (`claude plugin validate .`, `agy plugin validate .`) with the manifests, as boundary-edit does.
 
 Verify with transcript fixtures trimmed from the probes (including a compaction), then once per harness inside Paseo with the plugin (tool advice, window from the status file) and outside Paseo (user advice, absolute limits).
 
