@@ -30,6 +30,7 @@ Agreed with the user after two probe rounds and an independent premise check. Tw
 Behavior requirements that sit below those decisions:
 
 - The plugin stores no work state. Tool descriptions tell the agent to save durable state where its project keeps it before compacting or handing off.
+- Every inserted text, from the plugin or a sensing hook, is wrapped in explicit opening and closing tags naming its source, so the agent sees at once that it is inserted context ([decision](../../decisions/turn-end-actions-through-paseo-queue.md)).
 - Sensing resets its level after a compaction, because usage read just afterwards can still show the pre-compaction figure.
 
 Probing follows the isolation rules in [AGENTS.md](../../../AGENTS.md#repository-rules).

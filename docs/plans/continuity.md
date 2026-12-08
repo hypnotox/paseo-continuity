@@ -33,7 +33,7 @@ Paseo compiles a plugin's TypeScript itself and accepts only `index.server.ts`, 
 - Pressure policy: levels (low, medium at ≥70% or ≥150k tokens, high at ≥80% or ≥200k, critical at ≥90% or ≥250k), the level from used tokens and an optional window size, and the advice line per level in two variants: with the continuity tools, and asking the user to compact. An environment override of the thresholds, so end-to-end checks can reach a level without a long session.
 - Reset after compaction: record when a compaction happened and ignore usage samples not newer than it, so a stale pre-compaction figure cannot re-raise the level.
 - Status-file contract: location keyed by `PASEO_AGENT_ID`, shape (used tokens, window size, update time), staleness rule. The Paseo plugin writes it (`server/`); hooks read it (`sensing/`). Per-agent level state lives in the same directory, and the plugin's cleanup removes both.
-- Injected-text wrapper naming its source, adapted from pi-tools' `<extension-context>`.
+- Injected-text wrapper: explicit opening and closing tags naming the source, used by every message and line the plugin or a hook inserts; adapted from pi-tools' `<extension-context>`.
 - Packaging spike on the real layout, before units 2–4 rely on it: install the root plugin, with its entry importing the unit 1 core, from a local Git URL on the isolated daemon; load the Claude Code plugin with a hook under `--plugin-dir` and the Antigravity plugin with a hook through `agy plugin install` under a throwaway `HOME`, and check that each harness loads only its own hook declarations. Adjust the layout if any fails.
 - Remove `passWithNoTests` with the first tests. Add manifest validation to the gate (`claude plugin validate .`, `agy plugin validate .`) as boundary-edit does.
 
@@ -55,12 +55,13 @@ Verify end to end on the isolated daemon with Claude Code and Antigravity agents
 
 ### 3. Paseo plugin: handoff
 
-Depends on 2 (pending state, queue tagging). Blocked on the open choice below.
+Depends on 2 (pending state, queue tagging).
 
 - `handoff_session({ kickoff })`: refuse while live subagents exist; otherwise record the pending action, wait for an idle agent with an empty queue (confirmed by a second read), create the successor with the same provider, model, mode, and thinking level in the same workspace and parent, archive the old agent.
+- Cancellation by queued user messages: refuse when user items are already queued at the call; while a handoff is pending, watch the queue, and on a user item cancel the handoff and put the wrapped cancellation notice ahead of the user's messages. Whether that means withdrawing and re-sending the user items with the notice prepended (keeping attachments), or another queue operation, is settled by a check at the start of this unit.
 - Capture the system prompt and MCP servers in metadata from `agent.create.before`, and pass them to the successor when present.
 
-Verify end to end with Claude Code and Antigravity: successor configuration, the agreed handling of a user message queued during the handoff turn, and refusal with a live subagent.
+Verify end to end with Claude Code and Antigravity: successor configuration, cancellation by a user message queued during the handoff turn (notice before the message, no handoff), and refusal with a live subagent.
 
 ### 4. Claude Code and Antigravity sensing
 
@@ -99,7 +100,3 @@ Runs alongside each unit for docs; the acceptance pass closes the effort.
 - Acceptance per harness: install by the documented route under isolated homes, lower the thresholds through the override, and run the full loop: a pressure line appears, the agent calls a tool, the action runs, the level resets, work continues.
 - Topics: move the verified harness and Paseo facts from the intent into path-routed topics as their code lands.
 - Activate the ADRs once implementation is verified, then retire the intent and this plan.
-
-## Open choice
-
-**Messages queued during the handoff turn.** Paseo delivers them as soon as the turn ends, before the plugin can act, so they run on the old agent. Either the old agent handles them and the pending handoff is dropped, leaving the agent to ask again with an updated kickoff; or the old agent handles them and the handoff then proceeds with the original kickoff; or the plugin withdraws them when the tool is called and sends them to the successor after the kickoff, which needs an ADR amendment.
