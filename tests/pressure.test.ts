@@ -3,24 +3,30 @@ import { DEFAULT_THRESHOLDS, parseThresholds, pressureLevel } from "../shared/pr
 
 describe("pressureLevel", () => {
   it("uses the window fraction when the window is known", () => {
-    const window = 100_000;
-    expect(pressureLevel({ usedTokens: 69_999, windowTokens: window })).toBe("low");
-    expect(pressureLevel({ usedTokens: 70_000, windowTokens: window })).toBe("medium");
-    expect(pressureLevel({ usedTokens: 80_000, windowTokens: window })).toBe("high");
-    expect(pressureLevel({ usedTokens: 90_000, windowTokens: window })).toBe("critical");
+    const window = 400_000;
+    expect(pressureLevel({ usedTokens: 239_999, windowTokens: window })).toBe("low");
+    expect(pressureLevel({ usedTokens: 240_000, windowTokens: window })).toBe("medium");
+    expect(pressureLevel({ usedTokens: 280_000, windowTokens: window })).toBe("high");
+    expect(pressureLevel({ usedTokens: 340_000, windowTokens: window })).toBe("critical");
   });
 
   it("applies the absolute limits in a large window", () => {
     const window = 1_000_000;
-    expect(pressureLevel({ usedTokens: 149_999, windowTokens: window })).toBe("low");
-    expect(pressureLevel({ usedTokens: 150_000, windowTokens: window })).toBe("medium");
-    expect(pressureLevel({ usedTokens: 200_000, windowTokens: window })).toBe("high");
-    expect(pressureLevel({ usedTokens: 250_000, windowTokens: window })).toBe("critical");
+    expect(pressureLevel({ usedTokens: 249_999, windowTokens: window })).toBe("low");
+    expect(pressureLevel({ usedTokens: 250_000, windowTokens: window })).toBe("medium");
+    expect(pressureLevel({ usedTokens: 400_000, windowTokens: window })).toBe("high");
+    expect(pressureLevel({ usedTokens: 500_000, windowTokens: window })).toBe("critical");
+  });
+
+  it("raises critical when only the reserve remains in a small window", () => {
+    const window = 128_000;
+    expect(pressureLevel({ usedTokens: 95_999, windowTokens: window })).toBe("high");
+    expect(pressureLevel({ usedTokens: 96_000, windowTokens: window })).toBe("critical");
   });
 
   it("applies only the absolute limits when the window is unknown", () => {
-    expect(pressureLevel({ usedTokens: 140_000, windowTokens: undefined })).toBe("low");
-    expect(pressureLevel({ usedTokens: 210_000, windowTokens: undefined })).toBe("high");
+    expect(pressureLevel({ usedTokens: 240_000, windowTokens: undefined })).toBe("low");
+    expect(pressureLevel({ usedTokens: 410_000, windowTokens: undefined })).toBe("high");
   });
 
   it("follows overridden thresholds", () => {
@@ -43,5 +49,10 @@ describe("parseThresholds", () => {
     expect(() => parseThresholds(JSON.stringify(partial))).toThrow(/critical/);
     const negative = { ...DEFAULT_THRESHOLDS, high: { fraction: 0.8, tokens: -1 } };
     expect(() => parseThresholds(JSON.stringify(negative))).toThrow(/high/);
+    const badReserve = {
+      ...DEFAULT_THRESHOLDS,
+      medium: { fraction: 0.5, tokens: 1, reserveTokens: 0 },
+    };
+    expect(() => parseThresholds(JSON.stringify(badReserve))).toThrow(/medium/);
   });
 });

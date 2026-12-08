@@ -1,22 +1,29 @@
 /** Context pressure levels, from least to most urgent. */
 export type PressureLevel = "low" | "medium" | "high" | "critical";
 
-/** A level is reached at this fraction of the context window or this many tokens, whichever comes first. */
+/**
+ * A level is reached at this fraction of the context window, at this many
+ * tokens, or, with `reserveTokens`, once no more than that many tokens remain,
+ * whichever comes first.
+ */
 interface LevelThreshold {
   readonly fraction: number;
   readonly tokens: number;
+  readonly reserveTokens?: number;
 }
 
 export type Thresholds = Readonly<Record<Exclude<PressureLevel, "low">, LevelThreshold>>;
 
 /**
- * The absolute token limits matter with 1M-token windows, where a fraction alone
- * would let context grow far past the point where models degrade.
+ * The token limits bound quality loss and per-call cost, which grow with the
+ * tokens in use whatever the window size, so they decide in 1M-token windows.
+ * The fractions decide in smaller windows, and critical's reserve leaves room
+ * for a handoff briefing or a compaction in the smallest.
  */
 export const DEFAULT_THRESHOLDS: Thresholds = {
-  medium: { fraction: 0.7, tokens: 150_000 },
-  high: { fraction: 0.8, tokens: 200_000 },
-  critical: { fraction: 0.9, tokens: 250_000 },
+  medium: { fraction: 0.6, tokens: 250_000 },
+  high: { fraction: 0.7, tokens: 400_000 },
+  critical: { fraction: 0.85, tokens: 500_000, reserveTokens: 32_000 },
 };
 
 /** Tokens in use, and the window size when the harness or Paseo reports one. */
@@ -37,22 +44,38 @@ export function pressureLevel(
     const threshold = thresholds[level];
     if (usage.usedTokens >= threshold.tokens) return level;
     if (fraction !== undefined && fraction >= threshold.fraction) return level;
+    const { reserveTokens } = threshold;
+    if (
+      reserveTokens !== undefined &&
+      usage.windowTokens !== undefined &&
+      usage.windowTokens - usage.usedTokens <= reserveTokens
+    ) {
+      return level;
+    }
   }
   return "low";
+}
+
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
 function parseThreshold(value: unknown, level: string): LevelThreshold {
   if (typeof value !== "object" || value === null) {
     throw new Error(`threshold "${level}" must be an object with fraction and tokens`);
   }
-  const { fraction, tokens } = value as Record<string, unknown>;
+  const { fraction, tokens, reserveTokens } = value as Record<string, unknown>;
   if (typeof fraction !== "number" || !(fraction > 0)) {
     throw new Error(`threshold "${level}" needs a positive fraction`);
   }
-  if (typeof tokens !== "number" || !Number.isSafeInteger(tokens) || tokens <= 0) {
+  if (!isPositiveInteger(tokens)) {
     throw new Error(`threshold "${level}" needs a positive whole number of tokens`);
   }
-  return { fraction, tokens };
+  if (reserveTokens === undefined) return { fraction, tokens };
+  if (!isPositiveInteger(reserveTokens)) {
+    throw new Error(`threshold "${level}" needs a positive whole number of reserve tokens`);
+  }
+  return { fraction, tokens, reserveTokens };
 }
 
 /**

@@ -32,7 +32,7 @@ The unit 1 spike verified this layout with Paseo 0.19.3, Claude Code 2.1.339, an
 
 ### 1. Shared core and packaging check
 
-- Pressure policy: levels (low, medium at ≥70% or ≥150k tokens, high at ≥80% or ≥200k, critical at ≥90% or ≥250k), the level from used tokens and an optional window size, and the advice line per level in two variants: with the continuity tools, and asking the user to compact. An environment override of the thresholds, so end-to-end checks can reach a level without a long session.
+- Pressure policy: levels (low, medium at ≥60% or ≥250k tokens, high at ≥70% or ≥400k, critical at ≥85% or ≥500k or ≤32k tokens left; revised with the user for 1M-token windows), the level from used tokens and an optional window size, and the advice line per level in two variants: with the continuity tools, and asking the user to compact. An environment override of the thresholds, so end-to-end checks can reach a level without a long session.
 - Reset after compaction: record when a compaction happened and ignore usage samples not newer than it, so a stale pre-compaction figure cannot re-raise the level.
 - Status-file contract: location keyed by `PASEO_AGENT_ID`, and shape (used tokens, window size, update time). No staleness rule: the plugin removes an agent's file when the agent closes or is archived and all files when it is disabled, and agents do not outlive the daemon. The Paseo plugin writes it (`server/`); hooks read it (`sensing/`). Per-agent level state lives in the same directory, and the plugin's cleanup removes both.
 - Injected-text wrapper: explicit opening and closing tags naming the source, used by every message and line the plugin or a hook inserts; adapted from pi-tools' `<extension-context>`.
@@ -73,6 +73,8 @@ Depends on 1; built alongside 2 and 3. Its inside-Paseo check needs unit 2's sta
 - Claude Code: `PostToolUse` injects on level change; `SessionStart` with `source: "compact"` records the compaction; usage from the status file, else the transcript (deduplicated by message ID, one response behind).
 - Antigravity: `PreInvocation` injects on level change using exactly the documented output fields; a `CHECKPOINT` step records the compaction; usage from the status file, else `transcript.jsonl`.
 - Outside Paseo, level state is keyed by the harness session.
+- Thresholds are a user setting: export the override's environment variable name from `shared/` and document it in the README, so users can trade cost against quality.
+- Find where each harness compacts on its own relative to the window size it reports. If that comes before the window is full, measure the fractions and critical's reserve against that point, so critical fires while the agent can still act.
 
 Add manifest validation to the gate (`claude plugin validate .`, `agy plugin validate .`) with the manifests, as boundary-edit does.
 

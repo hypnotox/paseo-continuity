@@ -15,7 +15,7 @@ paths:
 
 ## Levels
 
-A level is reached at a fraction of the context window or at an absolute token count, whichever comes first: medium at 70% or 150k, high at 80% or 200k, critical at 90% or 250k (`DEFAULT_THRESHOLDS`). The absolute limits matter with 1M-token windows. Without a known window only the absolute limits apply. `parseThresholds` reads an override in the same JSON shape, so end-to-end checks can reach a level without a long session.
+A level is reached at a fraction of the context window or at an absolute token count, whichever comes first: medium at 60% or 250k, high at 70% or 400k, critical at 85% or 500k, or once 32k tokens or fewer remain (`DEFAULT_THRESHOLDS`). The token limits bound quality loss and per-call cost, which grow with the tokens in use whatever the window size, so they decide in 1M-token windows. The fractions decide in smaller windows, and critical's reserve leaves room for a handoff briefing or a compaction in the smallest. Without a known window only the token limits apply. `parseThresholds` reads an override in the same JSON shape, so end-to-end checks can reach a level without a long session.
 
 ## Announcements and reset
 
