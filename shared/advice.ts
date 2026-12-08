@@ -1,0 +1,38 @@
+import { insertedContext } from "./inserted-context.ts";
+import type { ContextUsage, PressureLevel } from "./pressure.ts";
+
+/**
+ * Whether the agent can act itself: `tools` when the Paseo plugin gives it
+ * compact_session and handoff_session, `user` when only the user can compact.
+ */
+export type AdviceAudience = "tools" | "user";
+
+const ADVICE: Readonly<Record<PressureLevel, string>> = {
+  low: "Continue normally.",
+  medium: "Do not reduce context for this level alone; preserve important session-only knowledge.",
+  high: "Prepare continuity at a safe checkpoint before further substantial work.",
+  critical: "Reduce context as soon as safely possible.",
+};
+
+const ACTIONS: Readonly<Record<AdviceAudience, string>> = {
+  tools:
+    "Use compact_session when the live session must survive. Use handoff_session when replacement is safe and a fresh conversation is preferable.",
+  user: "No context-management tool is available; ask the user to run /compact when reduction is needed.",
+};
+
+function usageFigures(usage: ContextUsage): string {
+  const used = `tokens=~${usage.usedTokens}`;
+  if (usage.windowTokens === undefined) return `${used}; context-window=unknown`;
+  const percent = ((usage.usedTokens / usage.windowTokens) * 100).toFixed(1);
+  return `${used}; context-window=${usage.windowTokens}; used=~${percent}%`;
+}
+
+/** The wrapped pressure line a sensing integration inserts when the level changes. */
+export function pressureNotice(
+  usage: ContextUsage,
+  level: PressureLevel,
+  audience: AdviceAudience,
+): string {
+  const advice = level === "low" ? ADVICE.low : `${ADVICE[level]} ${ACTIONS[audience]}`;
+  return insertedContext("pressure", `${usageFigures(usage)}; pressure=${level}. ${advice}`);
+}

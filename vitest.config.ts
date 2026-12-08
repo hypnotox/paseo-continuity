@@ -4,7 +4,6 @@ import { defineConfig } from "vitest/config";
 // full copies of the repository and would otherwise run twice.
 export default defineConfig({
   test: {
-    include: ["src/**/*.test.ts", "tests/**/*.test.ts"],
-    passWithNoTests: true,
+    include: ["tests/**/*.test.ts"],
   },
 });
