@@ -20,6 +20,21 @@ describe("isOwnToolRequest", () => {
     ).toBe(false);
   });
 
+  it("matches Antigravity's call_mcp_tool for the paseo server", () => {
+    const agy = request({
+      provider: "antigravity",
+      name: "call_mcp_tool",
+      title: "MCP Tool compact_session",
+      input: { ServerName: "paseo", ToolName: "compact_session", Arguments: {} },
+    });
+    expect(isOwnToolRequest(agy, ["compact_session"])).toBe(true);
+    expect(
+      isOwnToolRequest({ ...agy, input: { ServerName: "other", ToolName: "compact_session" } }, [
+        "compact_session",
+      ]),
+    ).toBe(false);
+  });
+
   it("matches Codex's elicitation for the paseo server", () => {
     const codex = request({
       provider: "codex",
