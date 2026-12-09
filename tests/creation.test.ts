@@ -6,7 +6,7 @@ type CreateRequest = PluginHooks["agent.create.before"]["request"];
 
 const request = (config: Partial<CreateRequest["config"]>): CreateRequest => ({
   config: { provider: "claude", cwd: "/work", ...config },
-  metadata: { other: 1 },
+  metadata: { other: 1, "paseo-continuity.predecessor": "old-agent" },
   workspaceId: null,
 });
 
@@ -19,6 +19,7 @@ describe("creation settings", () => {
     };
     const result = recordCreation(request(settings));
     expect(result.metadata?.other).toBe(1);
+    expect(result.metadata?.["paseo-continuity.predecessor"]).toBe("old-agent");
     expect(readCreation(result.metadata)).toEqual(settings);
   });
 

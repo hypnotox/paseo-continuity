@@ -164,6 +164,15 @@ When the Paseo plugin is active, agents receive two auto-approved tools and brie
 
 Every message the plugin or a hook inserts is wrapped in `<inserted-context source="paseo-continuity/…">` tags so the agent can distinguish it from user text.
 
+### Handoff metadata for other Paseo plugins
+
+Each handoff successor is created with metadata `"paseo-continuity.predecessor"` set to its immediate predecessor's Paseo agent ID (string). Other Paseo plugins see it in `agent.create.before`, `agent.open.before`, `agent.create.after`, and agent snapshots.
+
+- **Immediate predecessor only:** A subsequent handoff points to the agent that handed off, not the original session.
+- **Predecessor is still live at creation:** The old agent stays unarchived during the successor's `agent.create.before` and initial `agent.open.before`, and is archived only after the kickoff is sent.
+- **Creation is not proof of completion:** If a message reaches the old agent during creation or sending the kickoff fails, the successor is archived while the old agent continues; a later handoff creates another successor with the same predecessor ID. Avoid irreversible teardown on the predecessor at creation time.
+- Other `paseo-continuity` metadata keys (`"paseo-continuity"` and `"paseo-continuity.creation"`) are internal.
+
 ## Configuration
 
 Override the default thresholds with the `PASEO_CONTINUITY_THRESHOLDS` environment variable. Set it in the harness's environment (for OpenCode, the environment its server starts in—under Paseo, that is the Paseo daemon's environment).

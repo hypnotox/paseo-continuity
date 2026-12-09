@@ -6,9 +6,11 @@ import {
   type HandoffContext,
   HandoffCoordinator,
   isLiveSubagent,
+  paseoHandoffContext,
   type SuccessorSpec,
   successorSpec,
 } from "../server/handoff.ts";
+import type { PaseoApi } from "../server/paseo-types.ts";
 import { drain, fakeAgent, report, TURN } from "./fake-agent.ts";
 
 const ATTACHMENT = { type: "text", mimeType: "text/plain", title: "notes", text: "x" } as never;
@@ -161,6 +163,7 @@ describe("HandoffCoordinator.settle", () => {
   it("creates the successor with the old configuration, sends the kickoff, and archives", async () => {
     const world = fakeWorld();
     world.state.metadata["paseo-continuity.creation"] = { systemPrompt: "be terse" };
+    world.state.metadata["paseo-continuity.predecessor"] = "earlier-agent";
     const coordinator = await requested(world, "do the next step");
     world.endTurn();
     await coordinator.settle(world.context, TURN, completed);
@@ -170,6 +173,7 @@ describe("HandoffCoordinator.settle", () => {
         modeId: "default",
         thinkingOptionId: "high",
         creation: { systemPrompt: "be terse" },
+        predecessorAgentId: ORIGIN.id,
       }),
     ]);
     const kickoff = world.state.successors[0]?.sent[0] ?? "";
@@ -332,12 +336,82 @@ describe("successorSpec", () => {
       modeId: undefined,
       thinkingOptionId: undefined,
       creation: {},
+      predecessorAgentId: ORIGIN.id,
       title: "worker",
       background: false,
       parentAgentId: undefined,
       workspaceId: undefined,
       cwd: "/work",
     });
+  });
+});
+
+describe("paseoHandoffContext.createSuccessor", () => {
+  const baseSpec: SuccessorSpec = {
+    provider: "claude/opus",
+    modeId: "default",
+    thinkingOptionId: "high",
+    creation: { systemPrompt: "be terse" },
+    predecessorAgentId: ORIGIN.id,
+    title: "worker",
+    background: false,
+    parentAgentId: "parent-1",
+    workspaceId: "wks-1",
+    cwd: "/work",
+  };
+
+  function stubPaseo() {
+    const workspaceCalls: { workspaceId: string; options: unknown }[] = [];
+    const plainCalls: unknown[] = [];
+    const paseo = {
+      agents: {
+        ref: () => ({ id: ORIGIN.id }),
+        create: async (options: unknown) => {
+          plainCalls.push(options);
+          return { id: "successor" };
+        },
+      },
+      workspaces: {
+        ref: (workspaceId: string) => ({
+          agents: {
+            create: async (options: unknown) => {
+              workspaceCalls.push({ workspaceId, options });
+              return { id: "successor" };
+            },
+          },
+        }),
+      },
+    } as unknown as PaseoApi;
+    return { paseo, workspaceCalls, plainCalls };
+  }
+
+  it("passes paseo-continuity.predecessor metadata when creating in a workspace", async () => {
+    const { paseo, workspaceCalls, plainCalls } = stubPaseo();
+    await paseoHandoffContext(paseo, ORIGIN).createSuccessor(baseSpec);
+    expect(plainCalls).toEqual([]);
+    expect(workspaceCalls).toEqual([
+      {
+        workspaceId: "wks-1",
+        options: expect.objectContaining({
+          metadata: { "paseo-continuity.predecessor": ORIGIN.id },
+        }),
+      },
+    ]);
+  });
+
+  it("passes paseo-continuity.predecessor metadata when creating without a workspace", async () => {
+    const { paseo, workspaceCalls, plainCalls } = stubPaseo();
+    await paseoHandoffContext(paseo, { ...ORIGIN, workspaceId: null }).createSuccessor({
+      ...baseSpec,
+      workspaceId: undefined,
+    });
+    expect(workspaceCalls).toEqual([]);
+    expect(plainCalls).toEqual([
+      expect.objectContaining({
+        cwd: "/work",
+        metadata: { "paseo-continuity.predecessor": ORIGIN.id },
+      }),
+    ]);
   });
 });
 

@@ -45,6 +45,7 @@ export interface SuccessorSpec {
   readonly modeId: string | undefined;
   readonly thinkingOptionId: string | undefined;
   readonly creation: CreationSettings;
+  readonly predecessorAgentId: string;
   readonly title: string | undefined;
   readonly background: boolean;
   readonly parentAgentId: string | undefined;
@@ -65,6 +66,9 @@ export interface HandoffContext {
 
 /** Paseo labels a subagent with its parent's ID. */
 const PARENT_LABEL = "paseo.parent-agent-id";
+
+/** Public metadata key on a handoff successor naming its immediate predecessor's Paseo agent ID. */
+const PREDECESSOR_KEY = "paseo-continuity.predecessor";
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -92,6 +96,7 @@ export function successorSpec(
     modeId: snapshot.currentModeId ?? undefined,
     thinkingOptionId: snapshot.thinkingOptionId ?? undefined,
     creation: readCreation(snapshot.metadata),
+    predecessorAgentId: origin.id,
     title: origin.title ?? undefined,
     background: origin.background,
     parentAgentId: origin.parentAgentId ?? undefined,
@@ -271,6 +276,7 @@ export function paseoHandoffContext(paseo: PaseoApi, origin: PluginHookAgent): H
         config: { provider, modeId, thinkingOptionId, ...creation },
         title: spec.title,
         background: spec.background,
+        metadata: { [PREDECESSOR_KEY]: spec.predecessorAgentId },
         ...(spec.parentAgentId === undefined ? {} : { parent: spec.parentAgentId }),
       };
       if (spec.workspaceId !== undefined) {
