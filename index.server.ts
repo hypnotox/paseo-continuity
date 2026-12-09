@@ -51,9 +51,12 @@ export default function contribute(server: PluginServerContext) {
     work.turnEnded(agent.id, { turnId, outcome });
     // The payload carries the agent's metadata, so most turn ends need no further call.
     switch (readPending(agent.metadata)?.kind) {
-      case "compact":
-        return settleCompaction(paseo.agents.ref(agent.id), outcome);
       // Not awaited: these can outlast Paseo's 30-second hook timeout.
+      case "compact":
+        work
+          .run(agent.id, () => settleCompaction(paseo.agents.ref(agent.id), turnId, outcome))
+          .catch(report);
+        return;
       case "handoff":
         handoffs.settle(paseoHandoffContext(paseo, agent), turnId, outcome).catch(report);
         return;

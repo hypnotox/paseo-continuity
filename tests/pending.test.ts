@@ -3,9 +3,14 @@ import { isOwnMessage, pendingMetadata, readPending } from "../server/pending.ts
 
 describe("pending action metadata", () => {
   it("round-trips a pending compaction and clears it", () => {
-    const pending = { kind: "compact", messageIds: ["a", "b"] } as const;
+    const pending = { kind: "compact", messageId: "a", carriedInstructions: "keep" } as const;
     expect(readPending(pendingMetadata(pending))).toEqual(pending);
     expect(readPending(pendingMetadata(null))).toBeUndefined();
+  });
+
+  it("ignores a compaction recorded by 0.1.0, which queued its continue message itself", () => {
+    const legacy = { "paseo-continuity": { kind: "compact", messageIds: ["a", "b"] } };
+    expect(readPending(legacy)).toBeUndefined();
   });
 
   it("round-trips a pending handoff", () => {

@@ -152,6 +152,21 @@ export function hasWaitingMessage(items: readonly PaseoAgentQueueItem[]): boolea
 }
 
 /**
+ * Whether someone else has the agent's next turn after `endedTurnId`: their
+ * message is queued, or another turn already runs, because Paseo starts the
+ * next queued message before it reports the end of the turn before it.
+ */
+export function nextTurnTaken(
+  agent: Pick<TurnActionAgent, "activeTurn">,
+  items: readonly PaseoAgentQueueItem[],
+  endedTurnId: string | null,
+): boolean {
+  if (items.some((item) => !isOwnMessage(item))) return true;
+  const activeTurnId = agent.activeTurn?.turnId;
+  return activeTurnId !== undefined && activeTurnId !== endedTurnId;
+}
+
+/**
  * One look at the agent after the turn `endedTurnId`: busy when someone
  * else's message waits or another turn runs, quiet when idle with an empty
  * queue, otherwise still settling.
@@ -162,10 +177,9 @@ export async function lookAfterTurn(
 ): Promise<AgentState> {
   await agent.refresh();
   const { items } = await agent.queue.list();
-  if (items.some((item) => !isOwnMessage(item))) return "busy";
-  const activeTurnId = agent.activeTurn?.turnId;
-  if (activeTurnId !== undefined && activeTurnId !== endedTurnId) return "busy";
-  const quiet = agent.status === "idle" && activeTurnId === undefined && items.length === 0;
+  if (nextTurnTaken(agent, items, endedTurnId)) return "busy";
+  const quiet =
+    agent.status === "idle" && agent.activeTurn?.turnId === undefined && items.length === 0;
   return quiet ? "quiet" : "settling";
 }
 
@@ -216,7 +230,11 @@ function canResend(waiting: readonly PaseoAgentQueueItem[]): boolean {
 }
 
 /** Queues a message from the plugin, tagged so its own messages can be told apart. */
-export function sendOwn(agent: TurnActionAgent, text: string, label: string): Promise<void> {
+export function sendOwn(
+  agent: Pick<TurnActionAgent, "send">,
+  text: string,
+  label: string,
+): Promise<void> {
   return agent.send(text, {
     activeTurnBehavior: "queue",
     messageId: `${OWN_MESSAGE_PREFIX}${label}-${randomUUID()}`,

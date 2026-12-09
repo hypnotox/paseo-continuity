@@ -159,7 +159,7 @@ The **context limit** is where the harness would auto-compact on its own, or the
 
 When the Paseo plugin is active, agents receive two auto-approved tools and brief system-prompt guidance:
 
-- **`compact_session({ instructions })`** — Runs native compaction once the current turn ends, then sends a continue message so the agent resumes in the same session.
+- **`compact_session({ instructions })`** — Runs native compaction once the current turn ends, then sends a continue message so the agent resumes in the same session. If the agent already carried on after compacting in the same turn, as Antigravity often does, no continue message is sent.
 - **`handoff_session({ kickoff })`** — Waits for the turn to end and the agent to go idle, creates a fresh successor in the same workspace and under the same parent (keeping provider, model, mode, thinking level, and captured creation settings), sends the kickoff, and archives the old agent.
 
 Every message the plugin or a hook inserts is wrapped in `<inserted-context source="paseo-continuity/…">` tags so the agent can distinguish it from user text.
@@ -202,7 +202,7 @@ Invalid JSON or missing fields are logged to hook stderr and fall back to the de
 ## Behavior and limits
 
 - **Turns settle first:** Actions wait for the requesting turn to finish. Stopping a turn cancels a pending compaction or handoff.
-- **User messages take precedence on handoff:** Any queued or steered message cancels a pending handoff and notifies the agent so it can answer you with full context. On Claude Code, Antigravity, and OpenCode, messages queued before `compact_session` run first; on Codex and `omp`, any message arriving before the agent goes quiet cancels compaction with a notice.
+- **User messages take precedence on handoff:** Any queued or steered message cancels a pending handoff and notifies the agent so it can answer you with full context. On Claude Code, Antigravity, and OpenCode, messages queued before `compact_session` run first, and a message waiting when compaction finishes replaces the continue message; on Codex and `omp`, any message arriving before the agent goes quiet cancels compaction with a notice.
 - **No handoff with open subagents:** `handoff_session` refuses while non-archived subagents exist (archiving the parent would archive or detach them) and points the agent to `compact_session`.
 - **Pre-existing agents on handoff:** System prompt, MCP servers, and tool policy are captured when an agent is created (`agent.create.before`), so agents created before the plugin was installed hand off without those settings. Captured settings are stored in agent metadata, which is readable through the daemon API (including any credentials in MCP server definitions). Provider options and launch environment are not carried over.
 - **Compaction failures:** Failed compactions still report completed turns on Claude Code and Antigravity, so the post-compaction message is neutral and tells the agent how to recognize if compaction did not run.

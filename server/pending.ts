@@ -6,10 +6,16 @@ const PENDING_KEY = "paseo-continuity";
 /** Every message the plugin queues carries an ID with this prefix. */
 export const OWN_MESSAGE_PREFIX = "paseo-continuity-";
 
-/** A compaction whose queued messages wait for the originating turn to end. */
+/**
+ * A queued `/compact`, from the tool call until the turn that runs it ends;
+ * that turn's end decides whether a continue message follows.
+ */
 interface PendingCompaction {
   readonly kind: "compact";
-  readonly messageIds: readonly string[];
+  /** The ID of the queued `/compact` message. */
+  readonly messageId: string;
+  /** Instructions the continue message repeats, for harnesses whose compaction drops them. */
+  readonly carriedInstructions: string | null;
 }
 
 /**
@@ -48,11 +54,15 @@ export function readPending(
 ): PendingAction | undefined {
   const value = metadata?.[PENDING_KEY];
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-  if (value.kind === "compact" && Array.isArray(value.messageIds)) {
-    const messageIds = value.messageIds.filter((id): id is string => typeof id === "string");
-    return { kind: "compact", messageIds };
+  const { turnId, kickoff, userMessageAt, instructions, messageId, carriedInstructions } = value;
+  // Entries from 0.1.0 listed `messageIds` and queued their continue message up front; they are ignored.
+  if (value.kind === "compact" && typeof messageId === "string") {
+    return {
+      kind: "compact",
+      messageId,
+      carriedInstructions: typeof carriedInstructions === "string" ? carriedInstructions : null,
+    };
   }
-  const { turnId, kickoff, userMessageAt, instructions } = value;
   if (
     value.kind === "compact-after-turn" &&
     typeof turnId === "string" &&
@@ -79,7 +89,8 @@ export function readPending(
 export function pendingMetadata(action: PendingAction | null): Record<string, JsonValue> {
   if (action === null) return { [PENDING_KEY]: null };
   if (action.kind === "compact") {
-    return { [PENDING_KEY]: { kind: action.kind, messageIds: [...action.messageIds] } };
+    const { kind, messageId, carriedInstructions } = action;
+    return { [PENDING_KEY]: { kind, messageId, carriedInstructions } };
   }
   if (action.kind === "compact-after-turn") {
     const { kind, turnId, instructions, userMessageAt } = action;
@@ -97,12 +108,14 @@ export type PendingAgent = Pick<PaseoAgentHandle, "activeTurn"> & {
 /**
  * Whether a recorded action still waits to run. A restarted plugin can miss
  * the turn end that would have cleared it: a queued compaction is stale once
- * its messages left the queue, a turn action once its turn is no longer running.
+ * its `/compact` left the queue, a turn action once its turn is no longer
+ * running. A compaction whose `/compact` already ran may be replaced, because
+ * only the compaction turn or a later one can request again.
  */
 export async function isLive(agent: PendingAgent, pending: PendingAction): Promise<boolean> {
   if (pending.kind !== "compact") return agent.activeTurn?.turnId === pending.turnId;
   const { items } = await agent.queue.list();
-  return items.some((item) => pending.messageIds.includes(item.id));
+  return items.some((item) => item.id === pending.messageId);
 }
 
 const NOUNS: Readonly<Record<PendingAction["kind"], string>> = {
