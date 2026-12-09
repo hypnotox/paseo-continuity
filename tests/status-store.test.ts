@@ -14,7 +14,8 @@ beforeEach(async () => {
 });
 afterEach(() => rm(root, { recursive: true, force: true }));
 
-const status = { agentId: "agent-1", usedTokens: 1_000, windowTokens: 200_000, updatedAt: 7 };
+const usage = { usedTokens: 1_000, windowTokens: 200_000, updatedAt: 7 };
+const status = { agentId: "agent-1", usage };
 
 describe("StatusStore", () => {
   it("writes a status a hook can parse", async () => {
@@ -36,7 +37,9 @@ describe("StatusStore", () => {
   it("survives concurrent writes for the same agent", async () => {
     const store = new StatusStore(directory);
     await Promise.all(
-      Array.from({ length: 20 }, (_, index) => store.write({ ...status, usedTokens: index })),
+      Array.from({ length: 20 }, (_, index) =>
+        store.write({ ...status, usage: { ...usage, usedTokens: index } }),
+      ),
     );
     expect(await readdir(directory)).toEqual(["agent-1.json"]);
   });

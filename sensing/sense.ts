@@ -40,11 +40,12 @@ function statusReading(
   transcript: TranscriptReading,
   compactedAt: number | undefined,
 ): TranscriptReading["usage"] {
-  if (status === undefined) return undefined;
+  const usage = status?.usage;
+  if (usage === undefined) return undefined;
   const settled =
     compactedAt === undefined ||
     (transcript.usage !== undefined && transcript.usage.observedAt > compactedAt);
-  return settled ? { usedTokens: status.usedTokens, observedAt: status.updatedAt } : undefined;
+  return settled ? { usedTokens: usage.usedTokens, observedAt: usage.updatedAt } : undefined;
 }
 
 /**

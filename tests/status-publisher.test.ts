@@ -10,7 +10,7 @@ function recordingSink() {
   const statuses = new Map<string, AgentStatus>();
   const sink: StatusSink = {
     write: async (status) => {
-      calls.push(`write ${status.agentId} ${status.usedTokens}`);
+      calls.push(`write ${status.agentId} ${status.usage?.usedTokens ?? "equipped"}`);
       statuses.set(status.agentId, status);
     },
     remove: async (agentId) => {
@@ -70,7 +70,20 @@ describe("StatusPublisher", () => {
     emit({ kind: "upsert", agent: snapshot("without-tools", 10) });
     emit({ kind: "upsert", agent: snapshot("with-tools", 20) });
     await settle();
-    expect(calls).toEqual(["write with-tools 10", "write with-tools 20"]);
+    expect(calls).toEqual([
+      "write with-tools equipped",
+      "write with-tools 10",
+      "write with-tools 20",
+    ]);
+  });
+
+  it("publishes an agent with the tools before Paseo reports its usage", async () => {
+    const { sink, statuses } = recordingSink();
+    const publisher = new StatusPublisher(sink, () => {});
+    publisher.equip("a", true);
+    publisher.equip("a", true);
+    await settle();
+    expect([...statuses.values()]).toEqual([{ agentId: "a", usage: undefined }]);
   });
 
   it("removes a status when the agent is archived or loses the tools", async () => {
@@ -98,6 +111,6 @@ describe("StatusPublisher", () => {
     await publisher.stop();
     emit({ kind: "upsert", agent: snapshot("a", 30) });
     await settle();
-    expect(calls).toEqual(["write a 10", "clear"]);
+    expect(calls).toEqual(["write a equipped", "write a 10", "clear"]);
   });
 });

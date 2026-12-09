@@ -1,13 +1,19 @@
+/** An agent's context usage as Paseo last reported it. */
+interface StatusUsage {
+  readonly usedTokens: number;
+  readonly windowTokens: number | undefined;
+  /** When Paseo reported this usage, in epoch milliseconds. */
+  readonly updatedAt: number;
+}
+
 /**
  * The status file the Paseo plugin writes for each agent and the sensing hooks
- * read. Its presence also tells a hook that the continuity tools are available.
+ * read. It exists from the moment the agent gets the continuity tools, which
+ * its presence tells a hook, and carries usage once Paseo has reported some.
  */
 export interface AgentStatus {
   readonly agentId: string;
-  readonly usedTokens: number;
-  readonly windowTokens: number | undefined;
-  /** When Paseo last reported this usage, in epoch milliseconds. */
-  readonly updatedAt: number;
+  readonly usage: StatusUsage | undefined;
 }
 
 const AGENT_ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -24,17 +30,26 @@ function isCount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-/** Parses a status file's JSON, or returns undefined when it is not a status. */
-export function parseStatus(value: unknown): AgentStatus | undefined {
-  if (typeof value !== "object" || value === null) return undefined;
-  const { agentId, usedTokens, windowTokens, updatedAt } = value as Record<string, unknown>;
-  if (typeof agentId !== "string" || !isCount(usedTokens) || !isCount(updatedAt)) {
-    return undefined;
-  }
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function parseUsage(value: unknown): StatusUsage | undefined {
+  if (!isObject(value)) return undefined;
+  const { usedTokens, windowTokens, updatedAt } = value;
+  if (!isCount(usedTokens) || !isCount(updatedAt)) return undefined;
   if (windowTokens !== undefined && !(isCount(windowTokens) && windowTokens > 0)) {
     return undefined;
   }
-  return { agentId, usedTokens, windowTokens, updatedAt };
+  return { usedTokens, windowTokens, updatedAt };
+}
+
+/** Parses a status file's JSON, or returns undefined when it is not a status. */
+export function parseStatus(value: unknown): AgentStatus | undefined {
+  if (!isObject(value) || typeof value.agentId !== "string") return undefined;
+  const usage = parseUsage(value.usage);
+  if (value.usage !== undefined && usage === undefined) return undefined;
+  return { agentId: value.agentId, usage };
 }
 
 /**

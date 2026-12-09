@@ -31,10 +31,16 @@ export class StatusPublisher {
     this.#report = report;
   }
 
-  /** Records whether an agent's latest interactive session got the tools. */
+  /**
+   * Records whether an agent's latest interactive session got the tools, and
+   * publishes that at once: a hook can run before Paseo reports any usage.
+   */
   equip(agentId: string, hasTools: boolean): void {
     if (hasTools) {
       this.#equipped.add(agentId);
+      if (this.#published.has(agentId)) return;
+      this.#published.set(agentId, "equipped");
+      this.#enqueue(agentId, () => this.#sink.write({ agentId, usage: undefined }));
       return;
     }
     this.#equipped.delete(agentId);
@@ -78,7 +84,7 @@ export class StatusPublisher {
     if (status === undefined) return;
     // Stamp only changed usage, so the time approximates when usage was reported;
     // the snapshot's own time also moves for unrelated activity.
-    const key = `${status.usedTokens}/${status.windowTokens}`;
+    const key = `${status.usage?.usedTokens}/${status.usage?.windowTokens}`;
     if (this.#published.get(agent.id) === key) return;
     this.#published.set(agent.id, key);
     this.#enqueue(agent.id, () => this.#sink.write(status));
@@ -89,9 +95,11 @@ export class StatusPublisher {
     if (usage?.contextWindowUsedTokens === undefined) return undefined;
     return {
       agentId: agent.id,
-      usedTokens: usage.contextWindowUsedTokens,
-      windowTokens: usage.contextWindowMaxTokens,
-      updatedAt: Date.now(),
+      usage: {
+        usedTokens: usage.contextWindowUsedTokens,
+        windowTokens: usage.contextWindowMaxTokens,
+        updatedAt: Date.now(),
+      },
     };
   }
 

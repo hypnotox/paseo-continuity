@@ -16,18 +16,26 @@ describe("statusFileName", () => {
 });
 
 describe("parseStatus", () => {
-  const status = { agentId: "a1", usedTokens: 31_804, windowTokens: 1_000_000, updatedAt: 5 };
+  const usage = { usedTokens: 31_804, windowTokens: 1_000_000, updatedAt: 5 };
+  const status = { agentId: "a1", usage };
 
   it("parses a status with and without a window", () => {
     expect(parseStatus(status)).toEqual(status);
-    const { windowTokens: _window, ...withoutWindow } = status;
-    expect(parseStatus(withoutWindow)).toEqual({ ...withoutWindow, windowTokens: undefined });
+    const { windowTokens: _window, ...withoutWindow } = usage;
+    expect(parseStatus({ ...status, usage: withoutWindow })).toEqual({
+      ...status,
+      usage: { ...withoutWindow, windowTokens: undefined },
+    });
+  });
+
+  it("parses the status of an agent with the tools but no reported usage yet", () => {
+    expect(parseStatus({ agentId: "a1" })).toEqual({ agentId: "a1", usage: undefined });
   });
 
   it("rejects malformed values", () => {
     expect(parseStatus(null)).toBeUndefined();
-    expect(parseStatus({ ...status, usedTokens: -1 })).toBeUndefined();
-    expect(parseStatus({ ...status, windowTokens: 0 })).toBeUndefined();
+    expect(parseStatus({ ...status, usage: { ...usage, usedTokens: -1 } })).toBeUndefined();
+    expect(parseStatus({ ...status, usage: { ...usage, windowTokens: 0 } })).toBeUndefined();
     expect(parseStatus({ ...status, agentId: 7 })).toBeUndefined();
   });
 });

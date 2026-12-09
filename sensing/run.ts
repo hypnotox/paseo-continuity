@@ -31,7 +31,7 @@ export async function runSensing(run: HookRun): Promise<string | undefined> {
     status,
     // The status file exists only for agents the Paseo plugin gives the tools.
     audience: status === undefined ? "user" : "tools",
-    limitTokens: run.limitFor(status?.windowTokens),
+    limitTokens: run.limitFor(status?.usage?.windowTokens),
     thresholds: thresholdsFrom(run.env, run.warn),
   });
   if (result.state.level !== before.level || result.state.compactedAt !== before.compactedAt) {

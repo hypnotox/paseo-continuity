@@ -94,16 +94,23 @@ function statusFileName(agentId) {
 function isCount(value) {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
-function parseStatus(value) {
-  if (typeof value !== "object" || value === null) return void 0;
-  const { agentId, usedTokens, windowTokens, updatedAt } = value;
-  if (typeof agentId !== "string" || !isCount(usedTokens) || !isCount(updatedAt)) {
-    return void 0;
-  }
+function isObject(value) {
+  return typeof value === "object" && value !== null;
+}
+function parseUsage(value) {
+  if (!isObject(value)) return void 0;
+  const { usedTokens, windowTokens, updatedAt } = value;
+  if (!isCount(usedTokens) || !isCount(updatedAt)) return void 0;
   if (windowTokens !== void 0 && !(isCount(windowTokens) && windowTokens > 0)) {
     return void 0;
   }
-  return { agentId, usedTokens, windowTokens, updatedAt };
+  return { usedTokens, windowTokens, updatedAt };
+}
+function parseStatus(value) {
+  if (!isObject(value) || typeof value.agentId !== "string") return void 0;
+  const usage = parseUsage(value.usage);
+  if (value.usage !== void 0 && usage === void 0) return void 0;
+  return { agentId: value.agentId, usage };
 }
 var STATUS_DIRECTORY = [".cache", "paseo-continuity", "agents"];
 
@@ -210,9 +217,10 @@ function pressureNotice(usage, level, audience) {
 
 // sensing/sense.ts
 function statusReading(status, transcript, compactedAt) {
-  if (status === void 0) return void 0;
+  const usage = status?.usage;
+  if (usage === void 0) return void 0;
   const settled = compactedAt === void 0 || transcript.usage !== void 0 && transcript.usage.observedAt > compactedAt;
-  return settled ? { usedTokens: status.usedTokens, observedAt: status.updatedAt } : void 0;
+  return settled ? { usedTokens: usage.usedTokens, observedAt: usage.updatedAt } : void 0;
 }
 function sense(input) {
   const { transcript, status } = input;
@@ -258,7 +266,7 @@ async function runSensing(run) {
     status,
     // The status file exists only for agents the Paseo plugin gives the tools.
     audience: status === void 0 ? "user" : "tools",
-    limitTokens: run.limitFor(status?.windowTokens),
+    limitTokens: run.limitFor(status?.usage?.windowTokens),
     thresholds: thresholdsFrom(run.env, run.warn)
   });
   if (result.state.level !== before.level || result.state.compactedAt !== before.compactedAt) {

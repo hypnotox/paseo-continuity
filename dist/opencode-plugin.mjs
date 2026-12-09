@@ -230,9 +230,10 @@ function observe(state, sample, thresholds = DEFAULT_THRESHOLDS) {
 
 // sensing/sense.ts
 function statusReading(status, transcript, compactedAt) {
-  if (status === void 0) return void 0;
+  const usage = status?.usage;
+  if (usage === void 0) return void 0;
   const settled = compactedAt === void 0 || transcript.usage !== void 0 && transcript.usage.observedAt > compactedAt;
-  return settled ? { usedTokens: status.usedTokens, observedAt: status.updatedAt } : void 0;
+  return settled ? { usedTokens: usage.usedTokens, observedAt: usage.updatedAt } : void 0;
 }
 function sense(input) {
   const { transcript, status } = input;

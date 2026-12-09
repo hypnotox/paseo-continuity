@@ -13,7 +13,9 @@ const input = (overrides: Partial<SenseInput> = {}): SenseInput => ({
   ...overrides,
 });
 
-const status = { agentId: "a", usedTokens: 100_000, windowTokens: 1_000_000, updatedAt: 50 };
+const usage = { usedTokens: 100_000, windowTokens: 1_000_000, updatedAt: 50 };
+const status = { agentId: "a", usage };
+const withUsage = (patch: Partial<typeof usage>) => ({ ...status, usage: { ...usage, ...patch } });
 
 describe("sense", () => {
   it("measures usage against the context limit", () => {
@@ -45,7 +47,7 @@ describe("sense", () => {
 
   it("prefers the newer of the transcript's and the status's readings", () => {
     expect(sense(input({ status })).notice).toBeUndefined();
-    const raised = sense(input({ status: { ...status, usedTokens: 330_000 } }));
+    const raised = sense(input({ status: withUsage({ usedTokens: 330_000 }) }));
     // 330,000 of 367,000 is critical; the older transcript figure alone would be high.
     expect(raised.state.level).toBe("critical");
   });
@@ -57,7 +59,7 @@ describe("sense", () => {
   it("ignores the status after a compaction until the transcript shows a newer response", () => {
     const critical = { level: "critical" as const, compactedAt: undefined };
     // Paseo published the compaction call's usage after the compaction record.
-    const stale = { ...status, usedTokens: 860_000, updatedAt: 28 };
+    const stale = withUsage({ usedTokens: 860_000, updatedAt: 28 });
     const compacted = { usage: { usedTokens: 300_000, observedAt: 10 }, compactedAt: 20 };
     const result = sense(input({ state: critical, status: stale, transcript: compacted }));
     expect(result).toEqual({
@@ -66,7 +68,7 @@ describe("sense", () => {
       cleared: true,
     });
     const later = { usage: { usedTokens: 20_000, observedAt: 30 }, compactedAt: 20 };
-    const fresh = { ...status, usedTokens: 21_000, updatedAt: 31 };
+    const fresh = withUsage({ usedTokens: 21_000, updatedAt: 31 });
     expect(sense(input({ state: result.state, status: fresh, transcript: later })).notice).toBe(
       undefined,
     );
