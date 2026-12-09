@@ -2,8 +2,8 @@
 type: Architecture Decision
 title: Actions in one Paseo plugin, sensing in one integration per harness
 description: Why compaction and handoff are agent tools of a single Paseo plugin while context-pressure sensing runs in small per-harness hooks that read a status file from that plugin, and why all of it lives in one repository.
-decision_status: accepted
-status: draft
+decision_status: active
+status: stable
 ---
 
 # Decision: actions in one Paseo plugin, sensing in one integration per harness
@@ -33,7 +33,7 @@ The user agreed this split after the probes.
 
 - Sensing works mid-turn on all four harnesses, and also in sessions started outside Paseo, where the advice asks the user to compact instead of naming tools that are not there.
 - The repository ships five installable pieces: the Paseo plugin, Claude Code and Antigravity plugins, an OpenCode plugin, and Codex hooks. Installing Codex hooks writes the user's Codex configuration and needs their approval.
-- Pressure lines are stored in history on every harness except when OpenCode's request-only injection is used, so their wording and frequency cost context.
+- Pressure lines are stored in history on every harness (OpenCode stores one superseding session instruction entry plus a request-only copy for the immediate call), so their wording and frequency cost context.
 - The status file adds a small shared contract between the Paseo plugin and three sensing integrations.
 
 ## Related decisions

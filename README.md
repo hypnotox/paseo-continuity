@@ -1,30 +1,200 @@
 # paseo-continuity
 
-> [!NOTE]
-> This project is under construction. The Paseo plugin, the Claude Code, Antigravity, and Codex sensing hooks, and the OpenCode sensing plugin work, but installation is not documented yet; [the continuity intent](docs/changes/continuity/intent.md) describes the planned behavior and open questions.
+Keeps coding agents effective across long sessions. As a session's context fills, a lightweight harness hook warns the agent mid-turn; at a safe checkpoint of its own choosing, the agent compacts its context or hands off to a fresh agent and keeps working without you stepping in.
 
-Aims to keep coding agents working well through long sessions. An agent will see its context pressure as it rises and, at a safe point of its own choosing, compact its context or hand off to a fresh agent, then continue without the user stepping in.
+Supports **Claude Code**, **Antigravity** (`agy`), **OpenCode**, and **Codex**:
 
-It will work through [Paseo](https://paseo.sh), which drives the agents, with small per-harness hooks that measure context usage. Targets are **Claude Code** and **Antigravity**, then **OpenCode**, then **Codex**.
+- **Inside [Paseo](https://paseo.sh):** One Paseo plugin gives every agent `compact_session` and `handoff_session`, auto-approves them, and publishes context usage. Per-harness sensing injects pressure notices mid-turn.
+- **Outside Paseo:** Sensing integrations still run on their own and tell the agent to ask you to run `/compact` when pressure climbs.
+
+## Requirements
+
+- **Node.js 22+** on `PATH` for the sensing hooks (nothing to build or `npm install`—every hook is a single committed JavaScript bundle)
+- **Paseo 0.19.3+** (optional; required for `compact_session` and `handoff_session`)
+- **OpenCode 2+** (if using OpenCode)
+
+## Installation
+
+Install the Paseo plugin once, then install the sensing integration for each harness you use.
+
+### 1. Paseo plugin
+
+Enable plugins and Paseo tools (`daemon.tools.enabled`, which plugin tools rely on), then install the plugin with the Paseo daemon running:
+
+```bash
+paseo daemon config set pluginsEnabled true
+paseo daemon config set daemon.tools.enabled true
+paseo plugin install git:hypnotox/paseo-continuity
+```
+
+Run `paseo plugin ls` to confirm `paseo-continuity` is `running`. Existing agents pick up the tools on their next session open.
+
+### 2. Harness sensing
+
+Expand the harnesses you use:
+
+<details>
+<summary><strong>Claude Code</strong></summary>
+
+Inside Claude Code (2.1.275+):
+
+```text
+/plugin install paseo-continuity --marketplace hypnotox/paseo-continuity
+```
+
+Or from the shell:
+
+```bash
+claude plugin marketplace add hypnotox/paseo-continuity
+claude plugin install paseo-continuity@paseo-continuity
+```
+
+For one session from a local checkout: `claude --plugin-dir /path/to/paseo-continuity`.
+
+**Specifics**
+
+- **Injection:** `PostToolUse` (`additionalContext`), skipping subagent tool calls.
+- **Context limit:** Follows `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, `autoCompactWindow` / `modelSettings`, `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, and auto-compact disable flags; defaults to ~367k on 1M models (`400k − 33k`).
+- **Outside Paseo:** The context window is unknown unless `CLAUDE_CODE_MAX_CONTEXT_TOKENS` is set, so models with windows smaller than 400k may auto-compact before a notice fires.
+
+</details>
+
+<details>
+<summary><strong>Antigravity (<code>agy</code>)</strong></summary>
+
+Clone into the global plugins directory:
+
+```bash
+git clone https://github.com/hypnotox/paseo-continuity.git ~/.gemini/config/plugins/paseo-continuity
+```
+
+Or install from a local checkout:
+
+```bash
+agy plugin install /path/to/paseo-continuity
+```
+
+**Specifics**
+
+- **Injection:** `PreInvocation` (`systemMessage` step), once per model call.
+- **Context limit:** Follows `AGY_CLI_AUTO_COMPACT_OVERRIDE` if set; otherwise uses the context window (Antigravity's server-chosen auto-compaction point is not exposed to hooks).
+- **Outside Paseo:** The context window is unknown, so only absolute token thresholds apply unless `AGY_CLI_AUTO_COMPACT_OVERRIDE` sets a token count.
+
+</details>
+
+<details>
+<summary><strong>OpenCode</strong></summary>
+
+```bash
+opencode plugin add git+https://github.com/hypnotox/paseo-continuity.git
+```
+
+This adds the plugin to your global OpenCode configuration, where Paseo's OpenCode server also loads it. For a local checkout, add `/path/to/paseo-continuity` to `"plugins"` in `~/.config/opencode/opencode.json`.
+
+**Specifics**
+
+- **Injection:** Server plugin running in the `context` hook (skipping subagent sessions).
+- **Context limit:** Reads `compaction.buffer` (or `reserved`) and `compaction.auto` from OpenCode's configuration files (default: 15% buffer, at least 16k).
+- **Post-compaction reset:** Because OpenCode's compaction keeps recent messages verbatim, the plugin emits a reset notice after compaction to supersede any surviving pressure line.
+- **Compaction instructions:** OpenCode's compaction API drops custom instructions, so the post-compaction continue message repeats them.
+
+</details>
+
+<details>
+<summary><strong>Codex</strong></summary>
+
+Codex ties plugin-hook trust to a hash of the entire plugin directory, which would require re-review after every update. Sensing therefore installs as a user-level hook whose trust covers only its definition:
+
+```bash
+git clone https://github.com/hypnotox/paseo-continuity.git /path/to/paseo-continuity
+node /path/to/paseo-continuity/dist/codex-install.mjs
+```
+
+The installer previews every change and asks before writing (`--yes` skips confirmation). It copies the hook to `$CODEX_HOME/hooks/paseo-continuity.mjs` (`~/.codex` by default), appends one `PostToolUse` entry to `hooks.json`, and records trust through `codex app-server`.
+
+- **Update:** `git pull` and re-run `codex-install.mjs`; trust stays intact.
+- **Remove:** `node /path/to/paseo-continuity/dist/codex-install.mjs --remove`.
+
+**Specifics**
+
+- **Injection:** `PostToolUse` (`additionalContext`), skipping subagent tool calls.
+- **Context limit:** Reads root keys (`model_auto_compact_token_limit`, `model_post_turn_compact_threshold_percent`, `model_auto_compact_token_limit_scope`) from `$CODEX_HOME/config.toml` and `/etc/codex/config.toml`; defaults to 90% of the model window (e.g., 244,800 on a 272k model). Does not read project `.codex/config.toml`, `--profile`, `-c`, or Paseo per-thread overrides.
+- **Turn-end compaction:** Because Paseo runs Codex's `/compact` out of band (canceling active turns), the plugin waits until the agent is idle with an empty queue before sending `/compact`, repeats instructions in the continue message, and re-sends any user prompt text canceled in the brief race window.
+
+</details>
+
+## How it works
+
+### Pressure levels
+
+Sensing inserts a single `<inserted-context source="paseo-continuity/pressure">` line only when the pressure level changes, and resets silently after compaction. A level triggers when the percentage of the context limit, the absolute token count, or the remaining-token reserve is reached (whichever comes first):
+
+| Level | % of limit | Tokens | Reserve | Advice |
+|---|---|---|---|---|
+| `medium` | 60% | 250k | — | Preserve important session-only knowledge; do not compact yet. |
+| `high` | 70% | 400k | — | Prepare continuity at a safe checkpoint before further substantial work. |
+| `critical` | 85% | 500k | ≤ 32k left | Reduce context as soon as safely possible. |
+
+The **context limit** is where the harness would auto-compact on its own, or the context window if smaller—so warnings arrive while the agent can still choose its checkpoint. Absolute token limits keep quality and per-call cost bounded on 1M-token windows; `critical`'s reserve leaves room for a handoff briefing on small windows.
+
+### Continuity tools
+
+When the Paseo plugin is active, agents receive two auto-approved tools and brief system-prompt guidance:
+
+- **`compact_session({ instructions })`** — Runs native compaction once the current turn ends, then sends a continue message so the agent resumes in the same session.
+- **`handoff_session({ kickoff })`** — Waits for the turn to end and the agent to go idle, creates a fresh successor in the same workspace and under the same parent (keeping provider, model, mode, thinking level, and captured creation settings), sends the kickoff, and archives the old agent.
+
+Every message the plugin or a hook inserts is wrapped in `<inserted-context source="paseo-continuity/…">` tags so the agent can distinguish it from user text.
 
 ## Configuration
 
-The pressure levels default to medium at 60% of the context limit or 250k tokens, high at 70% or 400k, and critical at 85% or 500k, or once 32k tokens or fewer remain. The context limit is where the harness compacts on its own, read from its configuration (Claude Code's `autoCompactWindow` or `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, Antigravity's `AGY_CLI_AUTO_COMPACT_OVERRIDE`, OpenCode's `compaction.buffer` and `compaction.auto`, Codex's `model_auto_compact_token_limit` and `model_post_turn_compact_threshold_percent` in the user or system `config.toml`), or the window when that is smaller. Antigravity's server picks its own point when no override is set, which a hook cannot see, so the window stands in. Outside Paseo the Claude Code and Antigravity hooks do not know the window: Claude Code's default counts as 400k unless `CLAUDE_CODE_MAX_CONTEXT_TOKENS` says otherwise, so a model with a smaller window may compact before any notice. To trade cost against quality differently, set `PASEO_CONTINUITY_THRESHOLDS` in the harness's environment to JSON giving every level (for OpenCode, the environment its server starts in, which under Paseo is the Paseo daemon's), for example:
+Override the default thresholds with the `PASEO_CONTINUITY_THRESHOLDS` environment variable. Set it in the harness's environment (for OpenCode, the environment its server starts in—under Paseo, that is the Paseo daemon's environment).
+
+All three levels (`medium`, `high`, `critical`) are required; `reserveTokens` is optional. For example:
 
 ```json
-{"medium":{"fraction":0.5,"tokens":200000},"high":{"fraction":0.65,"tokens":300000},"critical":{"fraction":0.8,"tokens":400000,"reserveTokens":40000}}
+{
+  "medium": {
+    "fraction": 0.5,
+    "tokens": 200000
+  },
+  "high": {
+    "fraction": 0.65,
+    "tokens": 300000
+  },
+  "critical": {
+    "fraction": 0.8,
+    "tokens": 400000,
+    "reserveTokens": 40000
+  }
+}
 ```
+
+Invalid JSON or missing fields are logged to hook stderr and fall back to the defaults.
+
+## Behavior and limits
+
+- **Turns settle first:** Actions wait for the requesting turn to finish. Stopping a turn cancels a pending compaction or handoff.
+- **User messages take precedence on handoff:** Any queued or steered message cancels a pending handoff and notifies the agent so it can answer you with full context. On Claude Code, Antigravity, and OpenCode, messages queued before `compact_session` run first; on Codex, any message arriving before the agent goes quiet cancels compaction with a notice.
+- **No handoff with open subagents:** `handoff_session` refuses while non-archived subagents exist (archiving the parent would archive or detach them) and points the agent to `compact_session`.
+- **Pre-existing agents on handoff:** System prompt, MCP servers, and tool policy are captured when an agent is created (`agent.create.before`), so agents created before the plugin was installed hand off without those settings. Captured settings are stored in agent metadata, which is readable through the daemon API (including any credentials in MCP server definitions). Provider options and launch environment are not carried over.
+- **Compaction failures:** Failed compactions still report completed turns on Claude Code and Antigravity, so the post-compaction message is neutral and tells the agent how to recognize if compaction did not run.
+- **Codex race recovery:** If a user prompt starts in the narrow window right as Codex begins `/compact`, its text is re-sent after compaction; attached images cannot be re-sent (the notice tells the agent).
+- **No durable state in the plugin:** Tool descriptions instruct the agent to save decisions and progress wherever its project keeps them before compacting or handing off.
 
 ## Development
 
-Development needs Node 22.18 or newer, which runs the TypeScript build script directly. Install the development dependencies and run the gate:
+Development requires **Node.js 22.18+** (which runs the TypeScript bundle script directly). No lockfile is committed.
 
 ```bash
 npm install
-npm run check
+npm run bundle    # rebuild committed hook bundles in dist/
+npm run format    # apply formatting and import order
+npm run check     # format, lint, typecheck, deadcode, bundle freshness, tests, plugin validators
+./awf check       # validate docs/ knowledge bundle and workflow files
 ```
 
-[AGENTS.md](AGENTS.md) describes the repository rules and workflow.
+`npm run check` runs the `claude` and `agy` plugin validators; CI runs `npm run check:ci` without them. See [AGENTS.md](AGENTS.md) for contributor rules and workflow, and `docs/topics/` for subsystem documentation.
 
 ## License
 
