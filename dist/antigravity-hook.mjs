@@ -214,20 +214,23 @@ function sense(input) {
   const { transcript, status } = input;
   const recorded = transcript.compactedAt;
   const known = input.state.compactedAt;
-  const state = recorded !== void 0 && (known === void 0 || recorded > known) ? afterCompaction(recorded) : input.state;
+  const compacted = recorded !== void 0 && (known === void 0 || recorded > known);
+  const state = compacted ? afterCompaction(recorded) : input.state;
+  const cleared = compacted && input.state.level !== "low";
   const fromStatus = statusReading(status, transcript, state.compactedAt);
   const fromTranscript = transcript.usage;
   const usage = fromStatus !== void 0 && (fromTranscript === void 0 || fromStatus.observedAt > fromTranscript.observedAt) ? fromStatus : fromTranscript;
-  if (usage === void 0) return { state, notice: void 0 };
+  if (usage === void 0) return { state, notice: void 0, cleared };
   const sample = { ...usage, limitTokens: input.limitTokens };
   const observation = observe(state, sample, input.thresholds);
-  if (observation.announce === void 0) return { state: observation.state, notice: void 0 };
-  const audience = status === void 0 ? "user" : "tools";
-  const notice = pressureNotice(sample, observation.announce, audience);
-  return { state: observation.state, notice };
+  if (observation.announce === void 0) {
+    return { state: observation.state, notice: void 0, cleared };
+  }
+  const notice = pressureNotice(sample, observation.announce, input.audience);
+  return { state: observation.state, notice, cleared };
 }
 
-// sensing/run.ts
+// sensing/thresholds.ts
 function thresholdsFrom(env, warn2) {
   const override = env[THRESHOLDS_ENV];
   if (override === void 0 || override.trim() === "") return DEFAULT_THRESHOLDS;
@@ -238,6 +241,8 @@ function thresholdsFrom(env, warn2) {
     return DEFAULT_THRESHOLDS;
   }
 }
+
+// sensing/run.ts
 async function runSensing(run) {
   const agentId = run.env.PASEO_AGENT_ID;
   const status = agentId ? await readStatus(agentId) : void 0;
@@ -247,6 +252,8 @@ async function runSensing(run) {
     state: before,
     transcript: run.transcript,
     status,
+    // The status file exists only for agents the Paseo plugin gives the tools.
+    audience: status === void 0 ? "user" : "tools",
     limitTokens: run.limitFor(status?.windowTokens),
     thresholds: thresholdsFrom(run.env, run.warn)
   });

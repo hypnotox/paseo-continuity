@@ -36,3 +36,15 @@ export function pressureNotice(
   const advice = level === "low" ? ADVICE.low : `${ADVICE[level]} ${ACTIONS[audience]}`;
   return insertedContext("pressure", `${usageFigures(usage)}; pressure=${level}. ${advice}`);
 }
+
+/**
+ * The line that supersedes an earlier pressure line once the context was
+ * compacted, for harnesses whose compaction keeps recent messages, earlier
+ * lines among them, verbatim.
+ */
+export function pressureResetNotice(): string {
+  return insertedContext(
+    "pressure",
+    "pressure=low. The context was compacted, so earlier pressure notices no longer apply. Continue normally.",
+  );
+}

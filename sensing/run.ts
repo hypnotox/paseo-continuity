@@ -1,25 +1,6 @@
-import {
-  DEFAULT_THRESHOLDS,
-  parseThresholds,
-  THRESHOLDS_ENV,
-  type Thresholds,
-} from "../shared/pressure.ts";
 import { type Harness, readState, readStatus, type StateKey, writeState } from "./files.ts";
 import { sense, type TranscriptReading } from "./sense.ts";
-
-export type Env = Readonly<Record<string, string | undefined>>;
-
-/** The user's threshold override, or the defaults when it is absent or invalid. */
-export function thresholdsFrom(env: Env, warn: (message: string) => void): Thresholds {
-  const override = env[THRESHOLDS_ENV];
-  if (override === undefined || override.trim() === "") return DEFAULT_THRESHOLDS;
-  try {
-    return parseThresholds(override);
-  } catch (error) {
-    warn(`paseo-continuity: ignoring ${THRESHOLDS_ENV}: ${(error as Error).message}`);
-    return DEFAULT_THRESHOLDS;
-  }
-}
+import { type Env, thresholdsFrom } from "./thresholds.ts";
 
 export interface HookRun {
   readonly env: Env;
@@ -48,6 +29,8 @@ export async function runSensing(run: HookRun): Promise<string | undefined> {
     state: before,
     transcript: run.transcript,
     status,
+    // The status file exists only for agents the Paseo plugin gives the tools.
+    audience: status === undefined ? "user" : "tools",
     limitTokens: run.limitFor(status?.windowTokens),
     thresholds: thresholdsFrom(run.env, run.warn),
   });

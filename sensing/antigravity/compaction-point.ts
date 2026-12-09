@@ -1,4 +1,4 @@
-import type { Env } from "../run.ts";
+import type { Env } from "../thresholds.ts";
 import { parseTokenCount } from "../tokens.ts";
 
 /**

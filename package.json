@@ -10,6 +10,9 @@
     "url": "git+https://github.com/hypnotox/paseo-continuity.git"
   },
   "type": "module",
+  "exports": {
+    "./server": "./dist/opencode-plugin.mjs"
+  },
   "engines": {
     "node": ">=22.18"
   },

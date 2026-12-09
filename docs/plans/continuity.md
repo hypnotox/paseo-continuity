@@ -90,6 +90,7 @@ Depends on 1, 2, and 3.
 - First, check under a throwaway `HOME` and the isolated daemon that an OpenCode plugin loads in the OpenCode server Paseo starts, and how a user installs one there. If it does not, stop and revisit the first ADR with the user.
 - OpenCode plugin: usage from `ctx.session.context()`, the window from `ctx.model.list()`, injection through a session instruction entry on level change, the continuity tools detected from the request's tool list, compaction recorded at `session.compaction.ended`.
 - Verify sensing inside and outside Paseo, and the Paseo plugin's compaction (the continue message carries the instructions) and handoff on OpenCode.
+  - Result: with OpenCode 2.4.5 and Paseo 0.19.3, a plugin listed in the global `plugins` loads in the server Paseo starts, beside Paseo's bridge plugin, which exposes the Paseo tools as `paseo_<name>`; users install it with `opencode plugin add git+<url>` through the package's `exports["./server"]`. The plugin senses in the `context` hook from `ctx.session.context()`, because server events reach every plugin instance and arrive after the next request is built. It adds a changed line to the current request as well as the instruction entry, and after a compaction, which keeps recent messages verbatim, puts a reset line over the last one. The compaction point is the window minus `compaction.buffer`, read from OpenCode's configuration files.
 
 ### 6. Codex
 

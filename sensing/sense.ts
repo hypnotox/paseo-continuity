@@ -1,4 +1,4 @@
-import { pressureNotice } from "../shared/advice.ts";
+import { type AdviceAudience, pressureNotice } from "../shared/advice.ts";
 import type { Thresholds } from "../shared/pressure.ts";
 import { afterCompaction, observe, type PressureState } from "../shared/pressure-state.ts";
 import type { AgentStatus } from "../shared/status.ts";
@@ -13,8 +13,10 @@ export interface TranscriptReading {
 export interface SenseInput {
   readonly state: PressureState;
   readonly transcript: TranscriptReading;
-  /** The Paseo plugin's status for this agent; its presence means the agent has the tools. */
+  /** The Paseo plugin's status for this agent, when the harness can read it. */
   readonly status: AgentStatus | undefined;
+  /** Whether the agent has the continuity tools, which decides the advice. */
+  readonly audience: AdviceAudience;
   /** Where the harness compacts on its own, or the window, when known. */
   readonly limitTokens: number | undefined;
   readonly thresholds: Thresholds;
@@ -24,6 +26,8 @@ export interface SenseResult {
   readonly state: PressureState;
   /** The pressure line to insert, when the level changed. */
   readonly notice: string | undefined;
+  /** Whether a compaction reset a level the agent had been told about. */
+  readonly cleared: boolean;
 }
 
 /**
@@ -53,10 +57,9 @@ export function sense(input: SenseInput): SenseResult {
   const { transcript, status } = input;
   const recorded = transcript.compactedAt;
   const known = input.state.compactedAt;
-  const state =
-    recorded !== undefined && (known === undefined || recorded > known)
-      ? afterCompaction(recorded)
-      : input.state;
+  const compacted = recorded !== undefined && (known === undefined || recorded > known);
+  const state = compacted ? afterCompaction(recorded) : input.state;
+  const cleared = compacted && input.state.level !== "low";
   const fromStatus = statusReading(status, transcript, state.compactedAt);
   const fromTranscript = transcript.usage;
   const usage =
@@ -64,11 +67,12 @@ export function sense(input: SenseInput): SenseResult {
     (fromTranscript === undefined || fromStatus.observedAt > fromTranscript.observedAt)
       ? fromStatus
       : fromTranscript;
-  if (usage === undefined) return { state, notice: undefined };
+  if (usage === undefined) return { state, notice: undefined, cleared };
   const sample = { ...usage, limitTokens: input.limitTokens };
   const observation = observe(state, sample, input.thresholds);
-  if (observation.announce === undefined) return { state: observation.state, notice: undefined };
-  const audience = status === undefined ? "user" : "tools";
-  const notice = pressureNotice(sample, observation.announce, audience);
-  return { state: observation.state, notice };
+  if (observation.announce === undefined) {
+    return { state: observation.state, notice: undefined, cleared };
+  }
+  const notice = pressureNotice(sample, observation.announce, input.audience);
+  return { state: observation.state, notice, cleared };
 }

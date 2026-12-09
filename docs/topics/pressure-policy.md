@@ -19,11 +19,11 @@ A level is reached at a fraction of the context limit or at an absolute token co
 
 ## Announcements and reset
 
-`observe` announces a level only when it changes, because the harnesses store the inserted line in the transcript and repeating it costs context. The initial low level is never announced. After a compaction, `afterCompaction` resets to low without an announcement, and samples produced at or before the compaction time are ignored: usage read just afterwards can still show the old figure and would re-raise the level. A sample's time is when the harness or Paseo produced the usage, not when the hook read it; for status files it is when the plugin saw the usage change.
+`observe` announces a level only when it changes, because the harnesses store the inserted line in the transcript and repeating it costs context. The initial low level is never announced. After a compaction, `afterCompaction` resets to low without an announcement, and samples produced at or before the compaction time are ignored: usage read just afterwards can still show the old figure and would re-raise the level. A sample's time is when the harness or Paseo produced the usage, not when the hook read it; for status files it is when the plugin saw the usage change. `sense` (`sensing/sense.ts`) applies these rules for every harness and reports `cleared` when a compaction reset a level the agent had been told about. A harness whose compaction keeps recent messages verbatim, which keeps the last pressure line too, then inserts `pressureResetNotice` so the stale line is superseded; OpenCode is such a harness.
 
 ## Advice
 
-`pressureNotice` writes one line with the usage figures, the level, and advice, wrapped as inserted context from `pressure`. The `tools` audience names `compact_session` and `handoff_session`; the `user` audience, for sessions without the Paseo plugin, asks the user to run `/compact`.
+`pressureNotice` writes one line with the usage figures, the level, and advice, wrapped as inserted context from `pressure`. The `tools` audience names `compact_session` and `handoff_session`; the `user` audience, for sessions without the Paseo plugin, asks the user to run `/compact`. Each integration decides the audience: the Claude Code and Antigravity hooks from the presence of the Paseo status file, the OpenCode plugin from the request's tool list.
 
 ## Status files
 

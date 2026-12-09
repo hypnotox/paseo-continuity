@@ -1,5 +1,5 @@
 import { isRecord } from "../json.ts";
-import type { Env } from "../run.ts";
+import type { Env } from "../thresholds.ts";
 import { parseTokenCount } from "../tokens.ts";
 
 /** One Claude Code settings or global configuration file's parsed contents. */

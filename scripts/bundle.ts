@@ -1,4 +1,4 @@
-// Bundle the sensing hooks into the committed files each harness runs.
+// Bundle the sensing hooks and the OpenCode plugin into the committed files each harness runs.
 // `--check` fails when a committed bundle differs from a fresh build.
 import { readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -8,6 +8,7 @@ const root = new URL("..", import.meta.url);
 const hooks = [
   { entry: "sensing/claude/hook.ts", output: "dist/claude-hook.mjs" },
   { entry: "sensing/antigravity/hook.ts", output: "dist/antigravity-hook.mjs" },
+  { entry: "sensing/opencode/plugin.ts", output: "dist/opencode-plugin.mjs" },
 ];
 
 let stale = false;

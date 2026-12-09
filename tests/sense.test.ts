@@ -7,6 +7,7 @@ const input = (overrides: Partial<SenseInput> = {}): SenseInput => ({
   state: INITIAL_PRESSURE_STATE,
   transcript: { usage: { usedTokens: 300_000, observedAt: 10 }, compactedAt: undefined },
   status: undefined,
+  audience: "user",
   limitTokens: 367_000,
   thresholds: DEFAULT_THRESHOLDS,
   ...overrides,
@@ -35,13 +36,22 @@ describe("sense", () => {
         transcript: { usage: { usedTokens: 300_000, observedAt: 10 }, compactedAt: 20 },
       }),
     );
-    expect(result).toEqual({ state: { level: "low", compactedAt: 20 }, notice: undefined });
+    expect(result).toEqual({
+      state: { level: "low", compactedAt: 20 },
+      notice: undefined,
+      cleared: true,
+    });
   });
 
-  it("prefers the newer reading and gives tool advice when the Paseo status exists", () => {
+  it("prefers the newer of the transcript's and the status's readings", () => {
     expect(sense(input({ status })).notice).toBeUndefined();
     const raised = sense(input({ status: { ...status, usedTokens: 330_000 } }));
-    expect(raised.notice).toContain("compact_session");
+    // 330,000 of 367,000 is critical; the older transcript figure alone would be high.
+    expect(raised.state.level).toBe("critical");
+  });
+
+  it("gives tool advice to an agent with the continuity tools", () => {
+    expect(sense(input({ audience: "tools" })).notice).toContain("compact_session");
   });
 
   it("ignores the status after a compaction until the transcript shows a newer response", () => {
@@ -50,7 +60,11 @@ describe("sense", () => {
     const stale = { ...status, usedTokens: 860_000, updatedAt: 28 };
     const compacted = { usage: { usedTokens: 300_000, observedAt: 10 }, compactedAt: 20 };
     const result = sense(input({ state: critical, status: stale, transcript: compacted }));
-    expect(result).toEqual({ state: { level: "low", compactedAt: 20 }, notice: undefined });
+    expect(result).toEqual({
+      state: { level: "low", compactedAt: 20 },
+      notice: undefined,
+      cleared: true,
+    });
     const later = { usage: { usedTokens: 20_000, observedAt: 30 }, compactedAt: 20 };
     const fresh = { ...status, usedTokens: 21_000, updatedAt: 31 };
     expect(sense(input({ state: result.state, status: fresh, transcript: later })).notice).toBe(

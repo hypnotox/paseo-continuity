@@ -2,7 +2,8 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { runSensing, thresholdsFrom } from "../sensing/run.ts";
+import { runSensing } from "../sensing/run.ts";
+import { thresholdsFrom } from "../sensing/thresholds.ts";
 import { DEFAULT_THRESHOLDS } from "../shared/pressure.ts";
 
 let home: string;
