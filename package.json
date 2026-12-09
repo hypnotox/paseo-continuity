@@ -1,6 +1,6 @@
 {
   "name": "paseo-continuity",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Lets coding agents in long Paseo sessions sense context pressure and compact or hand off at a safe point, across Claude Code, Antigravity, OpenCode, Codex, and omp.",
   "license": "AGPL-3.0-only",

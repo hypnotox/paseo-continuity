@@ -9,7 +9,7 @@
   "plugins": [
     {
       "name": "paseo-continuity",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "description": "Context pressure notices for coding agents, so they compact or hand off at a safe point; with the Paseo plugin they can act on them themselves.",
       "source": "./",
       "category": "development"
