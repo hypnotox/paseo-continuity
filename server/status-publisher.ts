@@ -1,5 +1,5 @@
-import type { PaseoAgentUpdate, PaseoApi } from "@getpaseo/client";
 import type { AgentStatus } from "../shared/status.ts";
+import type { PaseoAgentUpdate, PaseoApi } from "./paseo-types.ts";
 
 /** Where statuses go; `StatusStore` writes files, tests record calls. */
 export interface StatusSink {

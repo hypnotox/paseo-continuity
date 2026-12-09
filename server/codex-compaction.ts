@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import type { PaseoAgentHandle, PaseoApi } from "@getpaseo/client";
 import type { AgentToolResult, PluginTurnOutcome } from "@getpaseo/plugin/server";
 import {
   canceledByCompaction,
@@ -8,6 +7,7 @@ import {
   type TurnActionCancellation,
 } from "../shared/guidance.ts";
 import type { AgentWork, TurnEnd } from "./agent-work.ts";
+import type { PaseoAgentHandle, PaseoApi } from "./paseo-types.ts";
 import { OWN_MESSAGE_PREFIX, pendingMetadata } from "./pending.ts";
 import {
   beginTurnAction,

@@ -1,4 +1,4 @@
-import type { AgentPermissionRequest } from "@getpaseo/protocol/agent-types";
+import type { AgentPermissionRequest } from "./paseo-types.ts";
 
 /**
  * Whether a permission request is for one of this plugin's tools, which reach

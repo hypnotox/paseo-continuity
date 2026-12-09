@@ -1,5 +1,4 @@
-import type { PaseoAgentHandle, PaseoAgentQueueItem } from "@getpaseo/client";
-import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import type { JsonValue, PaseoAgentHandle, PaseoAgentQueueItem } from "./paseo-types.ts";
 
 /** The metadata key under which the plugin records an agent's pending action. */
 const PENDING_KEY = "paseo-continuity";

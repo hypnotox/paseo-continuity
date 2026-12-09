@@ -1,10 +1,5 @@
 import type { PluginHooks } from "@getpaseo/plugin/server";
-import type {
-  AgentSessionConfig,
-  JsonValue,
-  McpServerConfig,
-  ToolPolicy,
-} from "@getpaseo/protocol/agent-types";
+import type { AgentSessionConfig, JsonValue, McpServerConfig, ToolPolicy } from "./paseo-types.ts";
 
 /** The metadata key under which the plugin keeps an agent's creation settings. */
 const CREATION_KEY = "paseo-continuity.creation";

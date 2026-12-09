@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import type { PaseoAgentHandle, PaseoAgentQueueItem } from "@getpaseo/client";
 import type { AgentToolResult, PluginTurnOutcome } from "@getpaseo/plugin/server";
 import type { TurnActionCancellation } from "../shared/guidance.ts";
+import type { PaseoAgentHandle, PaseoAgentQueueItem } from "./paseo-types.ts";
 import {
   isLive,
   isOwnMessage,

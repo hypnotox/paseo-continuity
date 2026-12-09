@@ -1,4 +1,3 @@
-import type { PaseoAgent, PaseoAgentHandle, PaseoApi } from "@getpaseo/client";
 import {
   type AgentToolResult,
   defineAgentTool,
@@ -15,6 +14,7 @@ import {
 } from "../shared/guidance.ts";
 import type { AgentWork } from "./agent-work.ts";
 import { type CreationSettings, readCreation } from "./creation.ts";
+import type { PaseoAgent, PaseoAgentHandle, PaseoApi } from "./paseo-types.ts";
 import { isOwnMessage, pendingMetadata } from "./pending.ts";
 import {
   beginTurnAction,

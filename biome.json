@@ -45,6 +45,31 @@
   },
   "overrides": [
     {
+      "includes": ["index.server.ts", "server/**", "shared/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "@getpaseo/client",
+                      "@getpaseo/client/*",
+                      "@getpaseo/protocol",
+                      "@getpaseo/protocol/*"
+                    ],
+                    "message": "Paseo's plugin bundler resolves only @getpaseo/plugin/* and zod from a Git install; derive types in server/paseo-types.ts."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
       "includes": ["shared/**"],
       "linter": {
         "rules": {
@@ -56,6 +81,15 @@
                   {
                     "group": ["node:*"],
                     "message": "shared/ is compiled into the Paseo plugin's shared code, which may not import Node built-ins."
+                  },
+                  {
+                    "group": [
+                      "@getpaseo/client",
+                      "@getpaseo/client/*",
+                      "@getpaseo/protocol",
+                      "@getpaseo/protocol/*"
+                    ],
+                    "message": "Paseo's plugin bundler resolves only @getpaseo/plugin/* and zod from a Git install; derive types in server/paseo-types.ts."
                   }
                 ]
               }

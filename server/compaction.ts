@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import type { PaseoAgentHandle } from "@getpaseo/client";
 import {
   type AgentToolResult,
   defineAgentTool,
@@ -8,6 +7,7 @@ import {
 import { z } from "zod";
 import { COMPACT_TOOL_DESCRIPTION, continueAfterCompaction } from "../shared/guidance.ts";
 import { type CodexCompactor, paseoCompactionContext } from "./codex-compaction.ts";
+import type { PaseoAgentHandle } from "./paseo-types.ts";
 import { OWN_MESSAGE_PREFIX, pendingConflict, pendingMetadata, readPending } from "./pending.ts";
 import { compactsOutOfBand, dropsCompactionInstructions } from "./providers.ts";
 import { refusal } from "./turn-action.ts";
