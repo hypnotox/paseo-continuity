@@ -32,19 +32,14 @@ export class StatusPublisher {
   }
 
   /**
-   * Records whether an agent's latest interactive session got the tools, and
-   * publishes that at once: a hook can run before Paseo reports any usage.
+   * Records that an agent's interactive session got the tools, and publishes
+   * that at once: a hook can run before Paseo reports any usage.
    */
-  equip(agentId: string, hasTools: boolean): void {
-    if (hasTools) {
-      this.#equipped.add(agentId);
-      if (this.#published.has(agentId)) return;
-      this.#published.set(agentId, "equipped");
-      this.#enqueue(agentId, () => this.#sink.write({ agentId, usage: undefined }));
-      return;
-    }
-    this.#equipped.delete(agentId);
-    this.#forget(agentId);
+  equip(agentId: string): void {
+    this.#equipped.add(agentId);
+    if (this.#published.has(agentId)) return;
+    this.#published.set(agentId, "equipped");
+    this.#enqueue(agentId, () => this.#sink.write({ agentId, usage: undefined }));
   }
 
   /** Subscribes to agent updates once; later calls do nothing. */

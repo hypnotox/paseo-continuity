@@ -13,6 +13,18 @@ interface PendingCompaction {
   readonly messageIds: readonly string[];
 }
 
+/**
+ * A compaction that runs once the turn that requested it ends and the agent
+ * is quiet, for Codex, which runs `/compact` at once even when queued.
+ */
+interface PendingCompactionAfterTurn {
+  readonly kind: "compact-after-turn";
+  readonly turnId: string;
+  readonly instructions: string;
+  /** The agent's last user message time at the request; a later one means input arrived. */
+  readonly userMessageAt: string | null;
+}
+
 /** A handoff that runs once the turn that requested it ends. */
 interface PendingHandoff {
   readonly kind: "handoff";
@@ -22,7 +34,10 @@ interface PendingHandoff {
   readonly userMessageAt: string | null;
 }
 
-export type PendingAction = PendingCompaction | PendingHandoff;
+export type PendingAction = PendingCompaction | PendingCompactionAfterTurn | PendingHandoff;
+
+/** An action that runs when the turn that requested it ends. */
+export type TurnAction = Extract<PendingAction, { readonly turnId: string }>;
 
 /** Paseo records the plugin's own sends as user messages too, so only the ID tells them apart. */
 export function isOwnMessage(item: Pick<PaseoAgentQueueItem, "id">): boolean {
@@ -38,7 +53,19 @@ export function readPending(
     const messageIds = value.messageIds.filter((id): id is string => typeof id === "string");
     return { kind: "compact", messageIds };
   }
-  const { turnId, kickoff, userMessageAt } = value;
+  const { turnId, kickoff, userMessageAt, instructions } = value;
+  if (
+    value.kind === "compact-after-turn" &&
+    typeof turnId === "string" &&
+    typeof instructions === "string"
+  ) {
+    return {
+      kind: "compact-after-turn",
+      turnId,
+      instructions,
+      userMessageAt: typeof userMessageAt === "string" ? userMessageAt : null,
+    };
+  }
   if (value.kind === "handoff" && typeof turnId === "string" && typeof kickoff === "string") {
     return {
       kind: "handoff",
@@ -55,6 +82,10 @@ export function pendingMetadata(action: PendingAction | null): Record<string, Js
   if (action.kind === "compact") {
     return { [PENDING_KEY]: { kind: action.kind, messageIds: [...action.messageIds] } };
   }
+  if (action.kind === "compact-after-turn") {
+    const { kind, turnId, instructions, userMessageAt } = action;
+    return { [PENDING_KEY]: { kind, turnId, instructions, userMessageAt } };
+  }
   const { kind, turnId, kickoff, userMessageAt } = action;
   return { [PENDING_KEY]: { kind, turnId, kickoff, userMessageAt } };
 }
@@ -66,17 +97,18 @@ export type PendingAgent = Pick<PaseoAgentHandle, "activeTurn"> & {
 
 /**
  * Whether a recorded action still waits to run. A restarted plugin can miss
- * the turn end that would have cleared it: a compaction is stale once its
- * messages left the queue, a handoff once its turn is no longer running.
+ * the turn end that would have cleared it: a queued compaction is stale once
+ * its messages left the queue, a turn action once its turn is no longer running.
  */
 export async function isLive(agent: PendingAgent, pending: PendingAction): Promise<boolean> {
-  if (pending.kind === "handoff") return agent.activeTurn?.turnId === pending.turnId;
+  if (pending.kind !== "compact") return agent.activeTurn?.turnId === pending.turnId;
   const { items } = await agent.queue.list();
   return items.some((item) => pending.messageIds.includes(item.id));
 }
 
 const NOUNS: Readonly<Record<PendingAction["kind"], string>> = {
   compact: "compaction",
+  "compact-after-turn": "compaction",
   handoff: "handoff",
 };
 

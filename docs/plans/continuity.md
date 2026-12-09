@@ -102,6 +102,7 @@ Depends on 1, 2, and 3.
 - Draft the upstream report about Codex compaction running out of band; filing it is the user's call.
 
 Verify end to end on the isolated daemon: compaction with a user message queued during the turn, handoff, and sensing inside and outside Paseo, including the install command.
+  - Result: with Codex 0.174.0 and Paseo 0.19.3, a trusted user-level hook runs under `codex app-server`; trust covers the normalized hook definition, not the script, so the install command copies the hook to a fixed path under `CODEX_HOME`, appends it last in `hooks.json`, and has Codex record the trust through its app-server; rerunning it updates the script without new review. One `PostToolUse` hook suffices: the rollout gives usage, window, and compaction. On Codex, `compact_session` records the request for its turn and, once the agent is quiet, sends `/compact` and the continue message; a prompt Codex cancels in the gap is read from the timeline and sent again, and a message that arrives before the agent is quiet cancels the compaction with a notice. Handoff and Codex compaction share their turn-end steps. Verifying in Paseo showed that a hook could run before Paseo's first usage report and advise as if the tools were missing, so the status file now exists from the moment the agent gets the tools.
 
 ### 7. Acceptance, documentation, retirement
 

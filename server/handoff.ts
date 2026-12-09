@@ -1,5 +1,4 @@
-import { randomUUID } from "node:crypto";
-import type { PaseoAgent, PaseoAgentHandle, PaseoAgentQueueItem, PaseoApi } from "@getpaseo/client";
+import type { PaseoAgent, PaseoAgentHandle, PaseoApi } from "@getpaseo/client";
 import {
   type AgentToolResult,
   defineAgentTool,
@@ -14,31 +13,28 @@ import {
   handoffCanceled,
   successorKickoff,
 } from "../shared/guidance.ts";
+import type { AgentWork } from "./agent-work.ts";
 import { type CreationSettings, readCreation } from "./creation.ts";
+import { isOwnMessage, pendingMetadata } from "./pending.ts";
 import {
-  isLive,
-  isOwnMessage,
-  OWN_MESSAGE_PREFIX,
-  pendingConflict,
-  pendingMetadata,
-  readPending,
-} from "./pending.ts";
+  beginTurnAction,
+  clearTurnAction,
+  confirmTurnAction,
+  deliverNotice,
+  hasWaitingMessage,
+  lookAfterTurn,
+  quietOrCancellation,
+  refusal,
+  sendOwn,
+  settleTurnAction,
+  type TurnActionAgent,
+} from "./turn-action.ts";
 
 /** The parts of Paseo's agent handle a handoff uses on the old agent. */
-export type HandoffAgent = Pick<
-  PaseoAgentHandle,
-  | "id"
-  | "metadata"
-  | "status"
-  | "activeTurn"
-  | "current"
-  | "refresh"
-  | "setMetadata"
-  | "send"
-  | "archive"
-> & {
-  readonly queue: Pick<PaseoAgentHandle["queue"], "list" | "withdraw" | "subscribe">;
-};
+export type HandoffAgent = TurnActionAgent &
+  Pick<PaseoAgentHandle, "current" | "archive"> & {
+    readonly queue: Pick<PaseoAgentHandle["queue"], "subscribe">;
+  };
 
 type Successor = Pick<PaseoAgentHandle, "id" | "send" | "archive">;
 
@@ -70,23 +66,8 @@ export interface HandoffContext {
 /** Paseo labels a subagent with its parent's ID. */
 const PARENT_LABEL = "paseo.parent-agent-id";
 
-/** "Idle" flickers at turn boundaries, so quiet must hold across two reads this far apart. */
-const QUIET_POLL_MS = 250;
-const QUIET_ATTEMPTS = 40;
-
-/** What one look at the old agent after its turn shows. */
-type AgentState = "quiet" | "busy" | "settling";
-
-function refusal(text: string): AgentToolResult {
-  return { text, isError: true };
-}
-
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function isWaitingMessage(item: PaseoAgentQueueItem): boolean {
-  return !isOwnMessage(item) && item.state === "queued";
 }
 
 /**
@@ -120,29 +101,19 @@ export function successorSpec(
 }
 
 /**
- * Whether waiting messages can be withdrawn and sent again with the notice in
- * front without changing them: only plain user messages qualify. A resend
- * would mark another sender's message as the user's, drop a provider switch,
- * and turn a leading slash command into plain text.
- */
-function canResend(waiting: readonly PaseoAgentQueueItem[]): boolean {
-  if (waiting[0]?.text.startsWith("/")) return false;
-  return waiting.every((item) => item.sender.kind === "user" && item.providerSwitch === undefined);
-}
-
-/**
  * Schedules and runs handoffs. A handoff is recorded in the agent's metadata
  * and runs after the requesting turn completes, once the agent is idle with an
  * empty queue; any message that reaches the agent before then cancels it, and
- * the agent is told why. Work for one agent runs in order, so a queue watcher
- * and the turn end cannot both act.
+ * the agent is told why. Work for one agent runs in order through `AgentWork`,
+ * so a queue watcher and the turn end cannot both act.
  */
 export class HandoffCoordinator {
+  readonly #work: AgentWork;
   readonly #report: (error: unknown) => void;
   readonly #watches = new Map<string, () => void>();
-  readonly #chains = new Map<string, Promise<void>>();
 
-  constructor(report: (error: unknown) => void) {
+  constructor(work: AgentWork, report: (error: unknown) => void) {
+    this.#work = work;
     this.#report = report;
   }
 
@@ -152,13 +123,9 @@ export class HandoffCoordinator {
     signal: AbortSignal,
   ): Promise<AgentToolResult> {
     const { agent } = context;
-    await agent.refresh();
-    const turnId = agent.activeTurn?.turnId;
-    if (turnId === undefined) {
-      return refusal("Paseo did not report the running turn, so the handoff cannot be scheduled.");
-    }
-    const conflict = await pendingConflict(agent);
-    if (conflict !== undefined) return refusal(conflict);
+    const begun = await beginTurnAction(agent, "handoff");
+    if ("refusal" in begun) return refusal(begun.refusal);
+    const { turnId } = begun;
     if ((await context.countLiveSubagents()) > 0) {
       return refusal(
         "Handoff is unavailable while you have subagents that are not archived, because archiving this agent would archive or detach them. Archive finished subagents, let running ones finish, or use compact_session instead.",
@@ -173,15 +140,8 @@ export class HandoffCoordinator {
     const userMessageAt = agent.current()?.lastUserMessageAt ?? null;
     await agent.setMetadata(pendingMetadata({ kind: "handoff", turnId, kickoff, userMessageAt }));
     this.#watch(context);
-    // A stop, or a parallel compact_session call, may have settled or replaced the entry meanwhile.
-    await agent.refresh();
-    const recorded = readPending(agent.metadata);
-    const intact =
-      recorded?.kind === "handoff" &&
-      recorded.turnId === turnId &&
-      agent.activeTurn?.turnId === turnId;
-    if (signal.aborted || !intact) {
-      await this.#serialize(agent.id, () => this.#clearPending(context));
+    if (!(await confirmTurnAction(agent, "handoff", turnId, signal))) {
+      await this.#work.run(agent.id, () => this.#clear(agent));
       return refusal(
         "The turn ended or another action was recorded, so the handoff was not scheduled.",
       );
@@ -201,25 +161,16 @@ export class HandoffCoordinator {
     outcome: PluginTurnOutcome,
   ): Promise<void> {
     const { agent } = context;
-    return this.#serialize(agent.id, async () => {
-      await agent.refresh();
-      const pending = readPending(agent.metadata);
-      if (pending?.kind !== "handoff") return;
-      if (pending.turnId !== turnId) {
-        if (await isLive(agent, pending)) return;
-        await this.#clearPending(context);
-        const error = "the plugin missed the end of the turn that requested it";
-        return this.#notify(agent, { reason: "failed", error });
-      }
-      await this.#clearPending(context);
-      if (outcome.kind === "canceled") return this.#notify(agent, { reason: "stopped" });
-      if (outcome.kind === "failed") {
-        return this.#notify(agent, { reason: "failed", error: outcome.error.message });
-      }
-      if ((agent.current()?.lastUserMessageAt ?? null) !== pending.userMessageAt) {
+    return this.#work.run(agent.id, async () => {
+      const settled = await settleTurnAction(agent, "handoff", turnId, outcome);
+      if (settled === undefined) return;
+      this.#unwatch(agent.id);
+      if ("cancellation" in settled) return this.#notify(agent, settled.cancellation);
+      const { action } = settled;
+      if ((agent.current()?.lastUserMessageAt ?? null) !== action.userMessageAt) {
         return this.#notify(agent, { reason: "messages" });
       }
-      await this.#handOff(context, turnId, pending.kickoff);
+      await this.#handOff(context, action.turnId, action.kickoff);
     });
   }
 
@@ -231,11 +182,8 @@ export class HandoffCoordinator {
 
   async #handOff(context: HandoffContext, turnId: string, kickoff: string): Promise<void> {
     const { agent } = context;
-    const settled = await this.#awaitQuiet(context, turnId);
-    if (settled !== "quiet") {
-      if (settled === "busy") return this.#notify(agent, { reason: "messages" });
-      return this.#notify(agent, { reason: "failed", error: "the agent did not become idle" });
-    }
+    const notQuiet = await quietOrCancellation(agent, turnId, context.pause);
+    if (notQuiet !== undefined) return this.#notify(agent, notQuiet);
     if ((await context.countLiveSubagents()) > 0) {
       return this.#notify(agent, { reason: "subagents" });
     }
@@ -250,7 +198,7 @@ export class HandoffCoordinator {
       return this.#notify(agent, { reason: "failed", error: describe(error) });
     }
     // A user prompt may have reached the old agent while the successor was created.
-    const recheck = await this.#look(agent, turnId);
+    const recheck = await lookAfterTurn(agent, turnId);
     if (recheck !== "quiet") {
       await successor.archive().catch(this.#report);
       if (recheck === "busy") return this.#notify(agent, { reason: "messages" });
@@ -265,36 +213,8 @@ export class HandoffCoordinator {
     try {
       await agent.archive();
     } catch (error) {
-      await agent.send(handoffArchiveFailed(successor.id, describe(error)), {
-        activeTurnBehavior: "queue",
-        messageId: `${OWN_MESSAGE_PREFIX}notice-${randomUUID()}`,
-      });
+      await sendOwn(agent, handoffArchiveFailed(successor.id, describe(error)), "notice");
     }
-  }
-
-  async #look(agent: HandoffAgent, endedTurnId: string): Promise<AgentState> {
-    await agent.refresh();
-    const { items } = await agent.queue.list();
-    if (items.some((item) => !isOwnMessage(item))) return "busy";
-    const activeTurnId = agent.activeTurn?.turnId;
-    if (activeTurnId !== undefined && activeTurnId !== endedTurnId) return "busy";
-    const quiet = agent.status === "idle" && activeTurnId === undefined && items.length === 0;
-    return quiet ? "quiet" : "settling";
-  }
-
-  async #awaitQuiet(
-    context: HandoffContext,
-    endedTurnId: string,
-  ): Promise<"quiet" | "busy" | "timeout"> {
-    let quietLooks = 0;
-    for (let attempt = 0; attempt < QUIET_ATTEMPTS; attempt += 1) {
-      const state = await this.#look(context.agent, endedTurnId);
-      if (state === "busy") return state;
-      quietLooks = state === "quiet" ? quietLooks + 1 : 0;
-      if (quietLooks === 2) return "quiet";
-      await context.pause(QUIET_POLL_MS);
-    }
-    return "timeout";
   }
 
   /** Watches the queue while a handoff is pending, so a queued message cancels it ahead of delivery. */
@@ -303,11 +223,13 @@ export class HandoffCoordinator {
     this.#unwatch(agent.id);
     const unwatch = agent.queue.subscribe(
       (state) => {
-        if (!state.items.some(isWaitingMessage)) return;
-        this.#serialize(agent.id, async () => {
-          if ((await this.#clearPending(context)) === undefined) return;
-          await this.#notify(agent, { reason: "messages" });
-        }).catch(this.#report);
+        if (!hasWaitingMessage(state.items)) return;
+        this.#work
+          .run(agent.id, async () => {
+            if ((await this.#clear(agent)) === undefined) return;
+            await this.#notify(agent, { reason: "messages" });
+          })
+          .catch(this.#report);
       },
       { onError: this.#report },
     );
@@ -320,63 +242,13 @@ export class HandoffCoordinator {
   }
 
   /** Clears a pending handoff and returns it, or undefined when none was pending. */
-  async #clearPending(context: HandoffContext) {
-    const { agent } = context;
+  #clear(agent: HandoffAgent) {
     this.#unwatch(agent.id);
-    await agent.refresh();
-    const pending = readPending(agent.metadata);
-    if (pending?.kind !== "handoff") return undefined;
-    await agent.setMetadata(pendingMetadata(null));
-    return pending;
+    return clearTurnAction(agent, "handoff");
   }
 
-  /**
-   * Tells the agent its handoff was canceled. When the waiting messages are
-   * plain user messages, they are withdrawn and sent again, the first with the
-   * notice in front, so the agent reads why before it answers; otherwise the
-   * notice is queued after them and they stay untouched.
-   */
-  async #notify(agent: HandoffAgent, cancellation: HandoffCancellation): Promise<void> {
-    const notice = handoffCanceled(cancellation);
-    const { items } = await agent.queue.list();
-    const waiting = items.filter(isWaitingMessage).sort((a, b) => a.seq - b.seq);
-    const withdrawn: PaseoAgentQueueItem[] = [];
-    if (canResend(waiting)) {
-      for (const item of waiting) {
-        const result = await agent.queue.withdraw(item.id);
-        if (result.withdrawn) withdrawn.push(result.item);
-      }
-    }
-    const [first, ...rest] = withdrawn;
-    if (first === undefined) {
-      await agent.send(notice, {
-        activeTurnBehavior: "queue",
-        messageId: `${OWN_MESSAGE_PREFIX}notice-${randomUUID()}`,
-      });
-      return;
-    }
-    const resend = [{ ...first, text: `${notice}\n\n${first.text}` }, ...rest];
-    for (const [index, item] of resend.entries()) {
-      try {
-        await agent.send(item.text, { activeTurnBehavior: "queue", attachments: item.attachments });
-      } catch (error) {
-        const lost = withdrawn.slice(index).map((message) => message.text);
-        const message = `could not resend withdrawn messages ${JSON.stringify(lost)}`;
-        this.#report(new Error(message, { cause: error }));
-        return;
-      }
-    }
-  }
-
-  #serialize(agentId: string, task: () => Promise<unknown>): Promise<void> {
-    const previous = this.#chains.get(agentId) ?? Promise.resolve();
-    const next = previous.then(task).then(() => undefined);
-    const settled = next.catch(() => undefined);
-    this.#chains.set(agentId, settled);
-    void settled.then(() => {
-      if (this.#chains.get(agentId) === settled) this.#chains.delete(agentId);
-    });
-    return next;
+  #notify(agent: HandoffAgent, cancellation: HandoffCancellation): Promise<void> {
+    return deliverNotice(agent, handoffCanceled(cancellation), this.#report);
   }
 }
 

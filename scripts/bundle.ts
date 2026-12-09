@@ -9,6 +9,8 @@ const hooks = [
   { entry: "sensing/claude/hook.ts", output: "dist/claude-hook.mjs" },
   { entry: "sensing/antigravity/hook.ts", output: "dist/antigravity-hook.mjs" },
   { entry: "sensing/opencode/plugin.ts", output: "dist/opencode-plugin.mjs" },
+  { entry: "sensing/codex/hook.ts", output: "dist/codex-hook.mjs" },
+  { entry: "sensing/codex/install.ts", output: "dist/codex-install.mjs" },
 ];
 
 let stale = false;

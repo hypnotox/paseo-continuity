@@ -63,7 +63,7 @@ describe("StatusPublisher", () => {
     const { sink, calls } = recordingSink();
     const publisher = new StatusPublisher(sink, () => {});
     const { paseo, emit } = fakePaseo();
-    publisher.equip("with-tools", true);
+    publisher.equip("with-tools");
     await publisher.start(paseo);
     emit({ kind: "upsert", agent: snapshot("with-tools", 10) });
     emit({ kind: "upsert", agent: snapshot("with-tools", 10, { title: "renamed" }) });
@@ -80,32 +80,31 @@ describe("StatusPublisher", () => {
   it("publishes an agent with the tools before Paseo reports its usage", async () => {
     const { sink, statuses } = recordingSink();
     const publisher = new StatusPublisher(sink, () => {});
-    publisher.equip("a", true);
-    publisher.equip("a", true);
+    publisher.equip("a");
+    publisher.equip("a");
     await settle();
     expect([...statuses.values()]).toEqual([{ agentId: "a", usage: undefined }]);
   });
 
-  it("removes a status when the agent is archived or loses the tools", async () => {
+  it("removes a status when the agent is archived", async () => {
     const { sink, statuses } = recordingSink();
     const publisher = new StatusPublisher(sink, () => {});
     const { paseo, emit } = fakePaseo([snapshot("a", 10), snapshot("b", 10)]);
-    publisher.equip("a", true);
-    publisher.equip("b", true);
+    publisher.equip("a");
+    publisher.equip("b");
     await publisher.start(paseo);
     await settle();
     expect([...statuses.keys()].sort()).toEqual(["a", "b"]);
     emit({ kind: "upsert", agent: snapshot("a", 10, { archivedAt: "2026-12-08T00:00:00Z" }) });
-    publisher.equip("b", false);
     await settle();
-    expect(statuses.size).toBe(0);
+    expect([...statuses.keys()]).toEqual(["b"]);
   });
 
   it("clears everything on stop after pending writes and ignores later updates", async () => {
     const { sink, calls } = recordingSink();
     const publisher = new StatusPublisher(sink, () => {});
     const { paseo, emit } = fakePaseo();
-    publisher.equip("a", true);
+    publisher.equip("a");
     await publisher.start(paseo);
     emit({ kind: "upsert", agent: snapshot("a", 10) });
     await publisher.stop();

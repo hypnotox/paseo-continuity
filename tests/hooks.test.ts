@@ -34,6 +34,7 @@ function runHook(bundle: string, input: object): string {
       HOME: home,
       CLAUDE_CONFIG_DIR: home,
       CLAUDE_PROJECT_DIR: home,
+      CODEX_HOME: home,
       PASEO_CONTINUITY_THRESHOLDS: LOW,
     },
   });
@@ -76,5 +77,27 @@ describe("the Antigravity hook", () => {
     expect(Object.keys(output.injectSteps[0])).toEqual(["systemMessage"]);
     expect(Object.keys(output.injectSteps[0].systemMessage)).toEqual(["systemMessage"]);
     expect(output.injectSteps[0].systemMessage.systemMessage).toContain("pressure=critical");
+  });
+});
+
+describe("the Codex hook", () => {
+  const input = {
+    hook_event_name: "PostToolUse",
+    session_id: "session-1",
+    transcript_path: fixture("codex-rollout.jsonl"),
+    cwd: home,
+  };
+
+  it("answers PostToolUse with additionalContext only", () => {
+    const output = JSON.parse(runHook("codex-hook.mjs", input));
+    expect(Object.keys(output)).toEqual(["hookSpecificOutput"]);
+    expect(Object.keys(output.hookSpecificOutput)).toEqual(["hookEventName", "additionalContext"]);
+    expect(output.hookSpecificOutput.hookEventName).toBe("PostToolUse");
+    expect(output.hookSpecificOutput.additionalContext).toContain("pressure=critical");
+  });
+
+  it("stays silent for other events and for subagent tool calls", () => {
+    expect(runHook("codex-hook.mjs", { ...input, hook_event_name: "Stop" })).toBe("");
+    expect(runHook("codex-hook.mjs", { ...input, agent_id: "sub-1" })).toBe("");
   });
 });

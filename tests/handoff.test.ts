@@ -1,7 +1,7 @@
-import type { PaseoAgentQueueItem, PaseoAgentQueueState } from "@getpaseo/client";
 import type { PluginHookAgent } from "@getpaseo/plugin/server";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { describe, expect, it } from "vitest";
+import { AgentWork } from "../server/agent-work.ts";
 import {
   type HandoffContext,
   HandoffCoordinator,
@@ -9,15 +9,8 @@ import {
   type SuccessorSpec,
   successorSpec,
 } from "../server/handoff.ts";
+import { drain, fakeAgent, report, TURN } from "./fake-agent.ts";
 
-interface Queued {
-  readonly id: string;
-  readonly text: string;
-  readonly attachments?: PaseoAgentQueueItem["attachments"];
-  readonly sender?: PaseoAgentQueueItem["sender"];
-}
-
-const TURN = "turn-1";
 const ATTACHMENT = { type: "text", mimeType: "text/plain", title: "notes", text: "x" } as never;
 const ORIGIN: PluginHookAgent = {
   id: "old-agent",
@@ -32,99 +25,16 @@ const ORIGIN: PluginHookAgent = {
 
 /** An old agent, its queue, and Paseo around it, kept in memory. */
 function fakeWorld() {
-  let nextId = 0;
-  const state = {
-    metadata: {} as Record<string, JsonValue>,
-    status: "running" as string,
-    activeTurn: { turnId: TURN, startedAt: null } as { turnId: string; startedAt: null } | null,
-    lastUserMessageAt: "t0" as string | null,
-    queue: [] as Queued[],
-    archived: false,
-    failArchive: false,
+  const base = fakeAgent(ORIGIN.id);
+  const state = Object.assign(base.state, {
     subagents: 0,
     created: [] as SuccessorSpec[],
     successors: [] as { sent: string[]; archived: boolean }[],
     failCreate: undefined as string | undefined,
     onCreate: undefined as (() => void) | undefined,
-  };
-  const listeners = new Set<(queue: PaseoAgentQueueState) => void>();
-  const queueState = (): PaseoAgentQueueState => ({
-    held: false,
-    items: state.queue.map((item, index) => ({
-      id: item.id,
-      seq: index + 1,
-      enqueuedAt: "",
-      text: item.text,
-      attachments: item.attachments,
-      sender: item.sender ?? { kind: "user" },
-      held: false,
-      state: "queued",
-    })),
   });
-  const notify = () => {
-    for (const listener of listeners) listener(queueState());
-  };
-  const agent = {
-    id: ORIGIN.id,
-    get metadata() {
-      return state.metadata;
-    },
-    get status() {
-      return state.status;
-    },
-    get activeTurn() {
-      return state.activeTurn;
-    },
-    current: () => ({
-      provider: "claude",
-      model: "opus",
-      currentModeId: "default",
-      thinkingOptionId: "high",
-      metadata: state.metadata,
-      lastUserMessageAt: state.lastUserMessageAt,
-    }),
-    refresh: async () => null,
-    setMetadata: async (patch: Record<string, JsonValue>) => {
-      const next = { ...state.metadata };
-      for (const [key, value] of Object.entries(patch)) {
-        if (value === null) delete next[key];
-        else next[key] = value;
-      }
-      state.metadata = next;
-    },
-    send: async (
-      text: string,
-      options?: { messageId?: string; attachments?: Queued["attachments"] },
-    ) => {
-      nextId += 1;
-      state.queue.push({
-        id: options?.messageId ?? `sent-${nextId}`,
-        text,
-        attachments: options?.attachments,
-      });
-      notify();
-    },
-    archive: async () => {
-      if (state.failArchive) throw new Error("archive refused");
-      state.archived = true;
-      return { archivedAt: "now" };
-    },
-    queue: {
-      list: async () => queueState(),
-      withdraw: async (messageId: string) => {
-        const item = queueState().items.find((candidate) => candidate.id === messageId);
-        if (item === undefined) return { withdrawn: false as const, reason: "not_found" as const };
-        state.queue = state.queue.filter((queued) => queued.id !== messageId);
-        return { withdrawn: true as const, item };
-      },
-      subscribe: (listener: (queue: PaseoAgentQueueState) => void) => {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
-      },
-    },
-  };
   const context = {
-    agent,
+    agent: base.agent,
     origin: ORIGIN,
     countLiveSubagents: async () => state.subagents,
     createSuccessor: async (spec: SuccessorSpec) => {
@@ -146,31 +56,14 @@ function fakeWorld() {
     },
     pause: async () => {},
   } as unknown as HandoffContext;
-  /** The requesting turn ends and the agent goes idle. */
-  const endTurn = () => {
-    state.status = "idle";
-    state.activeTurn = null;
-  };
-  /** Someone queues a message while the turn runs; the user unless a sender is given. */
-  const queues = (text: string, extra: Partial<Queued> = {}) => {
-    nextId += 1;
-    state.queue.push({ id: `queued-${nextId}`, text, ...extra });
-    notify();
-  };
-  return { state, context, endTurn, queues };
+  return { state, context, endTurn: base.endTurn, queues: base.queues };
 }
 
 const live = () => new AbortController().signal;
 const completed = { kind: "completed" } as const;
-const report = (error: unknown) => {
-  throw error;
-};
-
-/** Lets queued serialized work run. */
-const drain = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 async function requested(world: ReturnType<typeof fakeWorld>, kickoff = "next") {
-  const coordinator = new HandoffCoordinator(report);
+  const coordinator = new HandoffCoordinator(new AgentWork(), report);
   const result = await coordinator.request(world.context, kickoff, live());
   expect(result.isError).toBeUndefined();
   return coordinator;
@@ -191,7 +84,11 @@ describe("HandoffCoordinator.request", () => {
   it("refuses while subagents are not archived and points to compaction", async () => {
     const world = fakeWorld();
     world.state.subagents = 1;
-    const result = await new HandoffCoordinator(report).request(world.context, "next", live());
+    const result = await new HandoffCoordinator(new AgentWork(), report).request(
+      world.context,
+      "next",
+      live(),
+    );
     expect(result.isError).toBe(true);
     expect(result.text).toContain("compact_session");
     expect(world.state.metadata["paseo-continuity"]).toBeUndefined();
@@ -200,7 +97,11 @@ describe("HandoffCoordinator.request", () => {
   it("refuses while messages are queued", async () => {
     const world = fakeWorld();
     world.queues("question");
-    const result = await new HandoffCoordinator(report).request(world.context, "next", live());
+    const result = await new HandoffCoordinator(new AgentWork(), report).request(
+      world.context,
+      "next",
+      live(),
+    );
     expect(result.isError).toBe(true);
     expect(world.state.metadata["paseo-continuity"]).toBeUndefined();
   });
@@ -216,13 +117,17 @@ describe("HandoffCoordinator.request", () => {
   it("refuses without a reported turn", async () => {
     const world = fakeWorld();
     world.state.activeTurn = null;
-    const result = await new HandoffCoordinator(report).request(world.context, "next", live());
+    const result = await new HandoffCoordinator(new AgentWork(), report).request(
+      world.context,
+      "next",
+      live(),
+    );
     expect(result.isError).toBe(true);
   });
 
   it("refuses when a parallel compaction replaced its entry", async () => {
     const world = fakeWorld();
-    const coordinator = new HandoffCoordinator(report);
+    const coordinator = new HandoffCoordinator(new AgentWork(), report);
     const setMetadata = world.context.agent.setMetadata;
     Object.assign(world.context.agent, {
       setMetadata: async (patch: Record<string, JsonValue>) => {
@@ -242,7 +147,11 @@ describe("HandoffCoordinator.request", () => {
     const world = fakeWorld();
     const stop = new AbortController();
     stop.abort();
-    const result = await new HandoffCoordinator(report).request(world.context, "next", stop.signal);
+    const result = await new HandoffCoordinator(new AgentWork(), report).request(
+      world.context,
+      "next",
+      stop.signal,
+    );
     expect(result.isError).toBe(true);
     expect(world.state.metadata["paseo-continuity"]).toBeUndefined();
   });

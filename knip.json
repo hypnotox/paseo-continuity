@@ -1,6 +1,11 @@
 {
   "$schema": "https://unpkg.com/knip@latest/schema.json",
-  "entry": ["index.server.ts", "sensing/*/hook.ts", "sensing/opencode/plugin.ts"],
+  "entry": [
+    "index.server.ts",
+    "sensing/*/hook.ts",
+    "sensing/opencode/plugin.ts",
+    "sensing/codex/install.ts"
+  ],
   "ignore": ["dist/**"],
-  "ignoreBinaries": ["agy"]
+  "ignoreBinaries": ["agy", "codex"]
 }

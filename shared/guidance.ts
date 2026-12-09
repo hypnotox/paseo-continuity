@@ -58,12 +58,14 @@ export function continueAfterCompaction(instructions: string | undefined): strin
   return insertedContext("compact", lines.join("\n"));
 }
 
-/** Why a requested handoff did not happen; the old agent stays active. */
-export type HandoffCancellation =
+/** Why an action that waits for the end of its turn did not run. */
+export type TurnActionCancellation =
   | { readonly reason: "messages" }
-  | { readonly reason: "subagents" }
   | { readonly reason: "stopped" }
   | { readonly reason: "failed"; readonly error: string };
+
+/** Why a requested handoff did not happen; the old agent stays active. */
+export type HandoffCancellation = TurnActionCancellation | { readonly reason: "subagents" };
 
 function cancellationCause(cancellation: HandoffCancellation): string {
   switch (cancellation.reason) {
@@ -88,6 +90,29 @@ export function handoffCanceled(cancellation: HandoffCancellation): string {
   return insertedContext(
     "handoff",
     `The handoff you requested with handoff_session was canceled because ${cause}. You remain the active agent. Call handoff_session again with an updated kickoff if a handoff is still right.`,
+  );
+}
+
+/** The notice an agent gets when its compaction is canceled; the conversation stays as it was. */
+export function compactionCanceled(cancellation: TurnActionCancellation): string {
+  const cause = cancellationCause(cancellation);
+  return insertedContext(
+    "compact",
+    `The compaction you requested with compact_session was canceled because ${cause}. Your context was not compacted. Call compact_session again if compaction is still right.`,
+  );
+}
+
+/**
+ * The frame for user messages that compaction canceled when it started,
+ * which the plugin sends again after it; images cannot be sent again.
+ */
+export function canceledByCompaction(imagesDropped: boolean): string {
+  const images = imagesDropped
+    ? " Their images could not be sent again; ask the user for them if they matter."
+    : "";
+  return insertedContext(
+    "compact",
+    `Compaction canceled the user's message below when it started, so it is sent again.${images}`,
   );
 }
 

@@ -1,0 +1,5 @@
+{"timestamp":"2026-12-08T22:08:42.279Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1","model_context_window":258400}}
+{"timestamp":"2026-12-08T22:08:43.489Z","type":"turn_context","payload":{"turn_id":"turn-1","model":"gpt-6-luna"}}
+{"timestamp":"2026-12-08T22:08:46.176Z","type":"token_usage_record","payload":{"turn_id":"turn-1","usage":{"input_tokens":4000,"cached_input_tokens":0,"output_tokens":50,"reasoning_output_tokens":0,"total_tokens":4050}}}
+{"timestamp":"2026-12-08T22:08:46.185Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":4050},"model_context_window":258400}}}
+{"timestamp":"2026-12-08T22:08:48.096Z","type":"token_usage_record","payload":{"turn_id":"turn-1","usage":{"input_tokens":9400,"cached_input_tokens":4000,"output_tokens":100,"reasoning_output_tokens":0,"total_tokens":9500}}}

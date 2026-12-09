@@ -18,6 +18,16 @@ describe("pending action metadata", () => {
     expect(readPending(pendingMetadata(pending))).toEqual(pending);
   });
 
+  it("round-trips a compaction that waits for the end of its turn", () => {
+    const pending = {
+      kind: "compact-after-turn",
+      turnId: "turn-1",
+      instructions: "keep the plan",
+      userMessageAt: "t0",
+    } as const;
+    expect(readPending(pendingMetadata(pending))).toEqual(pending);
+  });
+
   it("tells the plugin's own queued messages apart by their ID", () => {
     expect(isOwnMessage({ id: "paseo-continuity-notice-1" })).toBe(true);
     expect(isOwnMessage({ id: "msg-1" })).toBe(false);

@@ -7,8 +7,10 @@ import {
 } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { COMPACT_TOOL_DESCRIPTION, continueAfterCompaction } from "../shared/guidance.ts";
+import { type CodexCompactor, paseoCompactionContext } from "./codex-compaction.ts";
 import { OWN_MESSAGE_PREFIX, pendingConflict, pendingMetadata, readPending } from "./pending.ts";
-import { dropsCompactionInstructions } from "./providers.ts";
+import { compactsOutOfBand, dropsCompactionInstructions } from "./providers.ts";
+import { refusal } from "./turn-action.ts";
 
 /** The parts of Paseo's agent handle that compaction uses; tests substitute it. */
 export type CompactionAgent = Pick<
@@ -17,10 +19,6 @@ export type CompactionAgent = Pick<
 > & {
   readonly queue: Pick<PaseoAgentHandle["queue"], "list" | "withdraw">;
 };
-
-function refusal(text: string): AgentToolResult {
-  return { text, isError: true };
-}
 
 async function withdraw(agent: CompactionAgent, messageIds: readonly string[]): Promise<void> {
   for (const messageId of messageIds) await agent.queue.withdraw(messageId);
@@ -85,17 +83,24 @@ export async function settleCompaction(
   if (held) await withdraw(agent, pending.messageIds);
 }
 
-export const compactSession = defineAgentTool({
-  name: "compact_session",
-  title: "Compact session",
-  description: COMPACT_TOOL_DESCRIPTION,
-  input: z.object({
-    instructions: z
-      .string()
-      .trim()
-      .min(1)
-      .describe("What the compaction summary must preserve, briefly and concretely"),
-  }),
-  execute: ({ instructions }, { agent, paseo, signal }) =>
-    requestCompaction(paseo.agents.ref(agent.id), agent.provider, instructions, signal),
-});
+/** `compact_session`: queued on most providers, after the turn through `codex` on Codex. */
+export function compactTool(codex: CodexCompactor) {
+  return defineAgentTool({
+    name: "compact_session",
+    title: "Compact session",
+    description: COMPACT_TOOL_DESCRIPTION,
+    input: z.object({
+      instructions: z
+        .string()
+        .trim()
+        .min(1)
+        .describe("What the compaction summary must preserve, briefly and concretely"),
+    }),
+    execute: ({ instructions }, { agent, paseo, signal }) => {
+      if (compactsOutOfBand(agent.provider)) {
+        return codex.request(paseoCompactionContext(paseo, agent.id), instructions, signal);
+      }
+      return requestCompaction(paseo.agents.ref(agent.id), agent.provider, instructions, signal);
+    },
+  });
+}

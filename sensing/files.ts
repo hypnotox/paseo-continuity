@@ -14,7 +14,7 @@ import {
   statusFileName,
 } from "../shared/status.ts";
 
-export type Harness = "claude" | "antigravity";
+export type Harness = "claude" | "antigravity" | "codex";
 
 /** Where a hook keeps its level: beside the agent's status under Paseo, else per harness session. */
 export type StateKey =
