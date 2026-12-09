@@ -72,11 +72,12 @@ Verify end to end with Claude Code and Antigravity: successor configuration, can
 
 Depends on 1; built alongside 2 and 3. Its inside-Paseo check needs unit 2's status publisher.
 
-- Claude Code: `PostToolUse` injects on level change; `SessionStart` with `source: "compact"` records the compaction; usage from the status file, else the transcript (deduplicated by message ID, one response behind).
-- Antigravity: `PreInvocation` injects on level change using exactly the documented output fields; a `CHECKPOINT` step records the compaction; usage from the status file, else `transcript.jsonl`.
+- Claude Code: `PostToolUse` injects on level change; the transcript's `compact_boundary` records the compaction; usage is the newer of the status file and the transcript's last response (one response behind).
+- Antigravity: `PreInvocation` injects on level change using exactly the documented output fields; a `CHECKPOINT` step records the compaction; usage is the newer of the status file and `transcript.jsonl`.
 - Outside Paseo, level state is keyed by the harness session.
 - Thresholds are a user setting: export the override's environment variable name from `shared/` and document it in the README, so users can trade cost against quality.
 - Find where each harness compacts on its own relative to the window size it reports. If that comes before the window is full, measure the fractions and critical's reserve against that point, so critical fires while the agent can still act.
+  - Result: hooks see neither the window nor the threshold, so each hook resolves the threshold from its harness's configuration: Claude Code's `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, settings (`modelSettings`, `autoCompactWindow`), and "auto" at 400K, compacting about 33K earlier; Antigravity's `AGY_CLI_AUTO_COMPACT_OVERRIDE`, else the window. Both hooks also read compaction from the transcript (`compact_boundary`, `CHECKPOINT`) rather than from compaction hooks. Verified outside Paseo through each harness's plugin loading and inside Paseo through the full loop (pressure line, `compact_session`, compaction, reset) on Claude Code and Antigravity.
 
 Add manifest validation to the gate (`claude plugin validate .`, `agy plugin validate .`) with the manifests, as boundary-edit does.
 

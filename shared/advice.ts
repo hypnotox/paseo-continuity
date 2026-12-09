@@ -22,9 +22,9 @@ const ACTIONS: Readonly<Record<AdviceAudience, string>> = {
 
 function usageFigures(usage: ContextUsage): string {
   const used = `tokens=~${usage.usedTokens}`;
-  if (usage.windowTokens === undefined) return `${used}; context-window=unknown`;
-  const percent = ((usage.usedTokens / usage.windowTokens) * 100).toFixed(1);
-  return `${used}; context-window=${usage.windowTokens}; used=~${percent}%`;
+  if (usage.limitTokens === undefined) return `${used}; context-limit=unknown`;
+  const percent = ((usage.usedTokens / usage.limitTokens) * 100).toFixed(1);
+  return `${used}; context-limit=~${usage.limitTokens}; used=~${percent}%`;
 }
 
 /** The wrapped pressure line a sensing integration inserts when the level changes. */

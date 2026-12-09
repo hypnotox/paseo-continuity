@@ -1,5 +1,6 @@
 /** Context pressure levels, from least to most urgent. */
-export type PressureLevel = "low" | "medium" | "high" | "critical";
+export const PRESSURE_LEVELS = ["low", "medium", "high", "critical"] as const;
+export type PressureLevel = (typeof PRESSURE_LEVELS)[number];
 
 /**
  * A level is reached at this fraction of the context window, at this many
@@ -26,11 +27,18 @@ export const DEFAULT_THRESHOLDS: Thresholds = {
   critical: { fraction: 0.85, tokens: 500_000, reserveTokens: 32_000 },
 };
 
-/** Tokens in use, and the window size when the harness or Paseo reports one. */
+/**
+ * Tokens in use, and the context limit when known: where the harness compacts
+ * on its own or the window ends, whichever comes first. Levels measure against
+ * the limit, because past it the harness compacts at a point nobody chose.
+ */
 export interface ContextUsage {
   readonly usedTokens: number;
-  readonly windowTokens: number | undefined;
+  readonly limitTokens: number | undefined;
 }
+
+/** The environment variable through which users override the thresholds, as JSON. */
+export const THRESHOLDS_ENV = "PASEO_CONTINUITY_THRESHOLDS";
 
 const URGENT_FIRST = ["critical", "high", "medium"] as const;
 
@@ -39,7 +47,7 @@ export function pressureLevel(
   thresholds: Thresholds = DEFAULT_THRESHOLDS,
 ): PressureLevel {
   const fraction =
-    usage.windowTokens === undefined ? undefined : usage.usedTokens / usage.windowTokens;
+    usage.limitTokens === undefined ? undefined : usage.usedTokens / usage.limitTokens;
   for (const level of URGENT_FIRST) {
     const threshold = thresholds[level];
     if (usage.usedTokens >= threshold.tokens) return level;
@@ -47,8 +55,8 @@ export function pressureLevel(
     const { reserveTokens } = threshold;
     if (
       reserveTokens !== undefined &&
-      usage.windowTokens !== undefined &&
-      usage.windowTokens - usage.usedTokens <= reserveTokens
+      usage.limitTokens !== undefined &&
+      usage.limitTokens - usage.usedTokens <= reserveTokens
     ) {
       return level;
     }

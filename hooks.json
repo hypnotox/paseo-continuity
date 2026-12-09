@@ -1,0 +1,10 @@
+{
+  "paseo-continuity-pressure": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./dist/antigravity-hook.mjs"
+      }
+    ]
+  }
+}

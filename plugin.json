@@ -1,0 +1,13 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "paseo-continuity",
+  "version": "0.0.0",
+  "description": "Context pressure notices for coding agents, so they compact or hand off at a safe point; with the Paseo plugin they can act on them themselves.",
+  "author": {
+    "name": "Josua Müller",
+    "email": "hypnotox@pm.me"
+  },
+  "homepage": "https://github.com/hypnotox/paseo-continuity",
+  "repository": "https://github.com/hypnotox/paseo-continuity",
+  "license": "AGPL-3.0-only"
+}

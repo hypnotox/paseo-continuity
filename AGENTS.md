@@ -20,8 +20,8 @@ Edit `AGENTS.md` and `CLAUDE.md` directly; they are author-owned (`./awf docs ag
 
 ## Commands and gates
 
-- `npm install`: development dependencies only; there is no lockfile. Development needs Node 22.12 or newer.
-- `npm run check`: formatting, lint, types, dead code, and tests. `npm run format` applies formatting and import order. Use `npx vitest run <file>` for narrow feedback while editing.
+- `npm install`: development dependencies only; there is no lockfile. Development needs Node 22.18 or newer, which runs the TypeScript build script directly.
+- `npm run check`: formatting, lint, types, dead code, hook bundle freshness, tests, and the Claude Code and Antigravity plugin validators, so it needs the `claude` and `agy` CLIs; CI runs `npm run check:ci`, the same without the validators. `npm run bundle` rebuilds the committed hook bundles in `dist/`. `npm run format` applies formatting and import order. Use `npx vitest run <file>` for narrow feedback while editing.
 - `./awf check`: validate the `docs/` knowledge bundle, topic selectors, and generated outputs. After changing the AWF version, run `./awf render` first to refresh the fixed AWF skills and launch infrastructure; rendering never rewrites agent guides or topics.
 
 Before committing, review the full diff, stage the complete change, then run `npm run check` and `./awf check`. AWF checks the working tree, not an isolated staged snapshot.

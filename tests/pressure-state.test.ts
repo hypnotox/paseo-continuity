@@ -4,7 +4,7 @@ import { afterCompaction, INITIAL_PRESSURE_STATE, observe } from "../shared/pres
 const WINDOW = 200_000;
 const sample = (usedTokens: number, observedAt: number) => ({
   usedTokens,
-  windowTokens: WINDOW,
+  limitTokens: WINDOW,
   observedAt,
 });
 

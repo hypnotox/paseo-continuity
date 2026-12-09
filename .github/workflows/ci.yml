@@ -31,4 +31,4 @@ jobs:
       - name: Install current dependencies
         run: npm install
       - name: Run gate
-        run: npm run check
+        run: npm run check:ci

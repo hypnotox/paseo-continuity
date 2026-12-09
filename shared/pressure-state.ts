@@ -1,6 +1,7 @@
 import {
   type ContextUsage,
   DEFAULT_THRESHOLDS,
+  PRESSURE_LEVELS,
   type PressureLevel,
   pressureLevel,
   type Thresholds,
@@ -15,6 +16,15 @@ export interface PressureState {
 }
 
 export const INITIAL_PRESSURE_STATE: PressureState = { level: "low", compactedAt: undefined };
+
+/** Parses saved state, falling back to the initial state for anything else. */
+export function parsePressureState(value: unknown): PressureState {
+  if (typeof value !== "object" || value === null) return INITIAL_PRESSURE_STATE;
+  const { level, compactedAt } = value as Record<string, unknown>;
+  const known = PRESSURE_LEVELS.find((candidate) => candidate === level);
+  if (known === undefined) return INITIAL_PRESSURE_STATE;
+  return { level: known, compactedAt: typeof compactedAt === "number" ? compactedAt : undefined };
+}
 
 /** A usage reading and when the harness produced it, in epoch milliseconds. */
 export interface UsageSample extends ContextUsage {

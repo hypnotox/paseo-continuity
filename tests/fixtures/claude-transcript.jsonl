@@ -1,0 +1,21 @@
+{"type": "user", "timestamp": "2026-12-08T22:07:08.202Z"}
+{"type": "assistant", "timestamp": "2026-12-08T22:07:10.256Z", "message": {"model": "claude-haiku-5-5", "usage": {"input_tokens": 2, "cache_creation_input_tokens": 7877, "cache_read_input_tokens": 11877, "output_tokens": 284}}}
+{"type": "assistant", "timestamp": "2026-12-08T22:07:10.408Z", "message": {"model": "claude-haiku-5-5", "usage": {"input_tokens": 2, "cache_creation_input_tokens": 7877, "cache_read_input_tokens": 11877, "output_tokens": 284}}}
+{"type": "user", "timestamp": "2026-12-08T22:07:10.447Z"}
+{"type": "assistant", "timestamp": "2026-12-08T22:07:11.625Z", "message": {"model": "claude-haiku-5-5", "usage": {"input_tokens": 2, "cache_creation_input_tokens": 2280, "cache_read_input_tokens": 19754, "output_tokens": 75}}}
+{"type": "user", "timestamp": "2026-12-08T22:07:11.659Z"}
+{"type": "assistant", "timestamp": "2026-12-08T22:07:13.051Z", "message": {"model": "claude-haiku-5-5", "usage": {"input_tokens": 2, "cache_creation_input_tokens": 186, "cache_read_input_tokens": 22034, "output_tokens": 75}}}
+{"type": "user", "timestamp": "2026-12-08T22:07:13.074Z"}
+{"type": "assistant", "timestamp": "2026-12-08T22:07:14.638Z", "message": {"model": "claude-haiku-5-5", "usage": {"input_tokens": 2, "cache_creation_input_tokens": 186, "cache_read_input_tokens": 22220, "output_tokens": 546}}}
+{"type": "assistant", "timestamp": "2026-12-08T22:07:16.120Z", "message": {"model": "claude-haiku-5-5", "usage": {"input_tokens": 2, "cache_creation_input_tokens": 186, "cache_read_input_tokens": 22220, "output_tokens": 546}}}
+{"type": "system", "timestamp": "2026-12-08T22:08:04.826Z", "subtype": "compact_boundary"}
+{"type": "user", "timestamp": "2026-12-08T22:08:04.826Z"}
+{"type": "user", "timestamp": "2026-12-08T22:07:52.694Z"}
+{"type": "user", "timestamp": "2026-12-08T22:07:52.694Z"}
+{"type": "user", "timestamp": "2026-12-08T22:08:04.949Z"}
+{"type": "user", "timestamp": "2026-12-08T22:08:23.415Z"}
+{"type": "assistant", "timestamp": "2026-12-08T22:08:25.600Z", "message": {"model": "claude-haiku-5-5", "usage": {"input_tokens": 2, "cache_creation_input_tokens": 7503, "cache_read_input_tokens": 14653, "output_tokens": 339}}}
+{"type": "assistant", "timestamp": "2026-12-08T22:08:25.793Z", "message": {"model": "claude-haiku-5-5", "usage": {"input_tokens": 2, "cache_creation_input_tokens": 7503, "cache_read_input_tokens": 14653, "output_tokens": 339}}}
+{"type": "user", "timestamp": "2026-12-08T22:08:25.823Z"}
+{"type": "assistant", "timestamp": "2026-12-08T22:08:28.176Z", "message": {"model": "claude-haiku-5-5", "usage": {"input_tokens": 2, "cache_creation_input_tokens": 2334, "cache_read_input_tokens": 22156, "output_tokens": 928}}}
+{"type": "assistant", "timestamp": "2026-12-08T22:08:30.090Z", "message": {"model": "claude-haiku-5-5", "usage": {"input_tokens": 2, "cache_creation_input_tokens": 2334, "cache_read_input_tokens": 22156, "output_tokens": 928}}}

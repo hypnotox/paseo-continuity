@@ -1,0 +1,60 @@
+import { describe, expect, it } from "vitest";
+import { type SenseInput, sense } from "../sensing/sense.ts";
+import { DEFAULT_THRESHOLDS } from "../shared/pressure.ts";
+import { INITIAL_PRESSURE_STATE } from "../shared/pressure-state.ts";
+
+const input = (overrides: Partial<SenseInput> = {}): SenseInput => ({
+  state: INITIAL_PRESSURE_STATE,
+  transcript: { usage: { usedTokens: 300_000, observedAt: 10 }, compactedAt: undefined },
+  status: undefined,
+  limitTokens: 367_000,
+  thresholds: DEFAULT_THRESHOLDS,
+  ...overrides,
+});
+
+const status = { agentId: "a", usedTokens: 100_000, windowTokens: 1_000_000, updatedAt: 50 };
+
+describe("sense", () => {
+  it("measures usage against the context limit", () => {
+    const result = sense(input());
+    expect(result.state.level).toBe("high");
+    expect(result.notice).toContain("context-limit=~367000");
+    expect(result.notice).toContain("/compact");
+  });
+
+  it("announces only a change of level", () => {
+    const first = sense(input());
+    expect(sense(input({ state: first.state })).notice).toBeUndefined();
+  });
+
+  it("resets silently after a compaction the transcript records", () => {
+    const high = sense(input()).state;
+    const result = sense(
+      input({
+        state: high,
+        transcript: { usage: { usedTokens: 300_000, observedAt: 10 }, compactedAt: 20 },
+      }),
+    );
+    expect(result).toEqual({ state: { level: "low", compactedAt: 20 }, notice: undefined });
+  });
+
+  it("prefers the newer reading and gives tool advice when the Paseo status exists", () => {
+    expect(sense(input({ status })).notice).toBeUndefined();
+    const raised = sense(input({ status: { ...status, usedTokens: 330_000 } }));
+    expect(raised.notice).toContain("compact_session");
+  });
+
+  it("ignores the status after a compaction until the transcript shows a newer response", () => {
+    const critical = { level: "critical" as const, compactedAt: undefined };
+    // Paseo published the compaction call's usage after the compaction record.
+    const stale = { ...status, usedTokens: 860_000, updatedAt: 28 };
+    const compacted = { usage: { usedTokens: 300_000, observedAt: 10 }, compactedAt: 20 };
+    const result = sense(input({ state: critical, status: stale, transcript: compacted }));
+    expect(result).toEqual({ state: { level: "low", compactedAt: 20 }, notice: undefined });
+    const later = { usage: { usedTokens: 20_000, observedAt: 30 }, compactedAt: 20 };
+    const fresh = { ...status, usedTokens: 21_000, updatedAt: 31 };
+    expect(sense(input({ state: result.state, status: fresh, transcript: later })).notice).toBe(
+      undefined,
+    );
+  });
+});

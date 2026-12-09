@@ -28,7 +28,7 @@ describe("StatusStore", () => {
     const store = new StatusStore(directory);
     await store.write(status);
     await store.write({ ...status, agentId: "agent-10" });
-    await writeFile(path.join(directory, "agent-1.level.json"), "{}");
+    await writeFile(path.join(directory, "agent-1.pressure.json"), "{}");
     await store.remove("agent-1");
     expect(await readdir(directory)).toEqual(["agent-10.json"]);
   });

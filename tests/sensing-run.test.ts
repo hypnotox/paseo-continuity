@@ -1,0 +1,83 @@
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { runSensing, thresholdsFrom } from "../sensing/run.ts";
+import { DEFAULT_THRESHOLDS } from "../shared/pressure.ts";
+
+let home: string;
+const originalHome = process.env.HOME;
+
+beforeEach(async () => {
+  home = await mkdtemp(path.join(tmpdir(), "paseo-continuity-"));
+  process.env.HOME = home;
+});
+
+afterEach(async () => {
+  process.env.HOME = originalHome;
+  await rm(home, { recursive: true, force: true });
+});
+
+const reading = (usedTokens: number) => ({
+  usage: { usedTokens, observedAt: 1_000 },
+  compactedAt: undefined,
+});
+
+const run = (env: Record<string, string>, usedTokens = 300_000, limitTokens = 367_000) => {
+  const windows: (number | undefined)[] = [];
+  const result = runSensing({
+    env,
+    harness: "claude",
+    sessionId: "session/../1",
+    transcript: reading(usedTokens),
+    limitFor: (windowTokens) => {
+      windows.push(windowTokens);
+      return limitTokens;
+    },
+    warn: () => {},
+  });
+  return { result, windows };
+};
+
+const agents = () => path.join(home, ".cache/paseo-continuity/agents");
+
+describe("runSensing", () => {
+  it("announces a level once per session outside Paseo, in a hashed state file", async () => {
+    expect(await run({}).result).toContain("pressure=high");
+    expect(await run({}).result).toBeUndefined();
+    const sessions = path.join(home, ".cache/paseo-continuity/sessions");
+    const [file] = await readdir(sessions);
+    expect(file).toMatch(/^claude-[0-9a-f]{32}\.json$/);
+    expect(JSON.parse(await readFile(path.join(sessions, file ?? ""), "utf8"))).toMatchObject({
+      level: "high",
+    });
+  });
+
+  it("keeps the level beside the Paseo status and measures against its window", async () => {
+    await mkdir(agents(), { recursive: true });
+    const status = { agentId: "agent-1", usedTokens: 1, windowTokens: 1_000_000, updatedAt: 1 };
+    await writeFile(path.join(agents(), "agent-1.json"), JSON.stringify(status));
+    const { result, windows } = run({ PASEO_AGENT_ID: "agent-1" });
+    expect(await result).toContain("compact_session");
+    expect(windows).toEqual([1_000_000]);
+    const state = await readFile(path.join(agents(), "agent-1.pressure.json"), "utf8");
+    expect(JSON.parse(state)).toMatchObject({ level: "high" });
+  });
+
+  it("keeps the level per agent before the first status, so it is not repeated", async () => {
+    expect(await run({ PASEO_AGENT_ID: "agent-2" }).result).toContain("/compact");
+    await mkdir(agents(), { recursive: true });
+    const status = { agentId: "agent-2", usedTokens: 1, windowTokens: 1_000_000, updatedAt: 1 };
+    await writeFile(path.join(agents(), "agent-2.json"), JSON.stringify(status));
+    expect(await run({ PASEO_AGENT_ID: "agent-2" }).result).toBeUndefined();
+  });
+});
+
+describe("thresholdsFrom", () => {
+  it("falls back to the defaults and warns on an invalid override", () => {
+    const warnings: string[] = [];
+    const env = { PASEO_CONTINUITY_THRESHOLDS: "{" };
+    expect(thresholdsFrom(env, (message) => warnings.push(message))).toBe(DEFAULT_THRESHOLDS);
+    expect(warnings[0]).toContain("PASEO_CONTINUITY_THRESHOLDS");
+  });
+});
