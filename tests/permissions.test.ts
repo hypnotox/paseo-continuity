@@ -46,6 +46,32 @@ describe("ownToolApproval", () => {
     ).toBeUndefined();
   });
 
+  it("decides by the MCP identity when Paseo provides one", () => {
+    const agy = request({
+      provider: "antigravity",
+      name: "paseo.compact_session",
+      mcp: { server: "paseo", tool: "compact_session" },
+      title: "MCP Tool compact_session",
+      input: { ServerName: "paseo", ToolName: "compact_session", Arguments: {} },
+    });
+    expect(ownToolApproval(agy, ["compact_session"])).toEqual({ behavior: "allow" });
+    expect(
+      ownToolApproval({ ...agy, mcp: { server: "paseo", tool: "create_agent" } }, [
+        "compact_session",
+      ]),
+    ).toBeUndefined();
+    // The identity overrides a name that would match an older shape.
+    expect(
+      ownToolApproval(
+        request({
+          name: "mcp__paseo__compact_session",
+          mcp: { server: "other", tool: "compact_session" },
+        }),
+        ["compact_session"],
+      ),
+    ).toBeUndefined();
+  });
+
   it("approves Antigravity's call_mcp_tool for the paseo server", () => {
     const agy = request({
       provider: "antigravity",

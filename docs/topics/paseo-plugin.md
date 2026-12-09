@@ -19,6 +19,7 @@ The repository root is a Paseo plugin (`paseo-plugin.json` and `index.server.ts`
 
 - Paseo accepts only `index.server.ts`, `index.client.ts`, and modules under `server/`, `client/`, and `shared/`. `shared/` may not import Node built-ins because Paseo compiles it as shared code; sensing hooks import `shared/` too.
 - On a clean Git install (no `node_modules`), Paseo's bundler resolves only `@getpaseo/plugin/*` and `zod`, rejecting even `import type` from `@getpaseo/client` or `@getpaseo/protocol/*`. Derive needed Paseo types from `@getpaseo/plugin/server` in `server/paseo-types.ts`. Biome enforces both import boundaries.
+- The `@getpaseo/plugin` dev dependency can be newer than the minimum Paseo version in `paseo-plugin.json`, so type checks do not catch an API the minimum lacks; treat such fields as optional and keep a fallback.
 
 ## Compaction
 
@@ -71,7 +72,7 @@ Because Paseo runs `/compact` out of band on Codex and `omp` (`server/providers.
 
 ## Permissions
 
-Plugin tools reach agents through Paseo's injected MCP server (`paseo`)—or as native host tools on `omp`—so they require `daemon.tools.enabled`. Claude Code's `default` mode, Antigravity's `default` mode, Codex's `auto` mode, and `omp`'s `ask` mode prompt for them, each in its own request shape; `agent.permission.before` auto-approves this plugin's own tools via `ownToolApproval` (`server/permissions.ts`). On `omp`, host-tool approvals arrive as `kind: "question"` (`name: "OMP select"`, `metadata.extensionUiMethod: "select"`), where plain `{ behavior: "allow" }` is treated as denied—the response must supply `{ updatedInput: { answers: { [answerHeader]: "Approve Once" | "Approve" } } }`.
+Plugin tools reach agents through Paseo's injected MCP server (`paseo`)—or as native host tools on `omp`—so they require `daemon.tools.enabled`. Claude Code's `default` mode, Antigravity's `default` mode, Codex's `auto` mode, and `omp`'s `ask` mode prompt for them, each in its own request shape; `agent.permission.before` auto-approves this plugin's own tools via `ownToolApproval` (`server/permissions.ts`). Since Paseo 0.20, MCP tool requests from Claude Code, Antigravity, and Codex carry `request.mcp` (`{ server, tool }`), which decides when present. Antigravity's requests no longer match the older shape: they are named `paseo.<tool>` instead of `call_mcp_tool`, while `input` still holds `ServerName`, `ToolName`, and `Arguments` (established with Paseo 0.20.3 and Antigravity in `default` mode through an isolated daemon with throwaway agents: release 0.1.1 left `paseo.compact_session` waiting for approval). Requests without `request.mcp` (all on Paseo 0.19, and on 0.20 omp's host-tool questions and some Codex elicitations) fall back to each harness's own shape. On `omp`, host-tool approvals arrive as `kind: "question"` (`name: "OMP select"`, `metadata.extensionUiMethod: "select"`), where plain `{ behavior: "allow" }` is treated as denied—the response must supply `{ updatedInput: { answers: { [answerHeader]: "Approve Once" | "Approve" } } }`.
 
 ## Status files
 
