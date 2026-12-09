@@ -94,8 +94,8 @@ Codex silently skips untrusted hooks in `codex exec` and `app-server` (which Pas
 ## Verifying changes
 
 - **Unit tests:** Cover compaction points, transcript readers against content-free probe fixtures (including compactions), sensing cores, throwaway-`HOME` passes, OpenCode and Codex config readers, `hooks.json` edits, bundled hook processes, and importing the bundled OpenCode plugin with a substitute context.
-- **Live checks (isolated only):** Set `PASEO_CONTINUITY_THRESHOLDS` low and ask for sequential tool calls:
+- **Live checks (isolated only):** Set `PASEO_CONTINUITY_THRESHOLDS` low—including a run low enough to trigger on the first tool call, exercising cold-start status handling—and ask for sequential tool calls:
   - **Claude Code:** Throwaway `CLAUDE_CONFIG_DIR` with `claude plugin marketplace add` + `claude plugin install` (or `--plugin-dir <checkout>` outside Paseo).
-  - **Antigravity:** Throwaway `HOME` with `agy plugin install <clean-copy>` (and project `.agents/hooks.json` in a throwaway directory when testing inside Paseo if auth prevents a blank `HOME`).
+  - **Antigravity:** Throwaway `HOME` with `agy plugin install <clean-copy>` (and project `.agents/hooks.json` in a throwaway directory when testing inside Paseo if auth prevents a blank `HOME`). Do not run Antigravity under a daemon whose `XDG_CONFIG_HOME` is overridden for OpenCode (hides Antigravity's auth scope), and preserve `ANTIGRAVITY_APP_DATA_DIR` when relying on existing auth.
   - **OpenCode:** Throwaway `XDG_{CONFIG,DATA,STATE,CACHE}_HOME` with `opencode plugin add git+file://<checkout>` (inherited by Paseo's OpenCode server from the daemon's environment).
   - **Codex:** Throwaway `CODEX_HOME` with a temporary copy of `auth.json`, run `dist/codex-install.mjs --yes`, test via `codex app-server` or the isolated Paseo daemon, and delete the copied credentials afterwards.
