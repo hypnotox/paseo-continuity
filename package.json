@@ -2,7 +2,7 @@
   "name": "paseo-continuity",
   "version": "0.0.0",
   "private": true,
-  "description": "Lets coding agents in long Paseo sessions sense context pressure and compact or hand off at a safe point, across Claude Code, Antigravity, OpenCode, and Codex.",
+  "description": "Lets coding agents in long Paseo sessions sense context pressure and compact or hand off at a safe point, across Claude Code, Antigravity, OpenCode, Codex, and omp.",
   "license": "AGPL-3.0-only",
   "author": "Josua Müller <hypnotox@pm.me>",
   "repository": {
@@ -12,6 +12,11 @@
   "type": "module",
   "exports": {
     "./server": "./dist/opencode-plugin.mjs"
+  },
+  "omp": {
+    "extensions": [
+      "./dist/omp-extension.mjs"
+    ]
   },
   "engines": {
     "node": ">=22.18"

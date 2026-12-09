@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
+import {
+  type AfterTurnCompactionContext,
+  AfterTurnCompactor,
+} from "../server/after-turn-compaction.ts";
 import { AgentWork } from "../server/agent-work.ts";
-import { type CodexCompactionContext, CodexCompactor } from "../server/codex-compaction.ts";
 import { drain, fakeAgent, report, TURN } from "./fake-agent.ts";
 
 const PENDING = "paseo-continuity";
@@ -8,18 +11,19 @@ const COMPACTION_TURN = "autonomous-1";
 const completed = { kind: "completed" } as const;
 const live = () => new AbortController().signal;
 
-/** A Codex agent; pauses for polling return at once, the compaction timeout never elapses. */
-function fakeCodex() {
+/** An after-turn compaction agent; pauses for polling return at once, the compaction timeout never elapses. */
+function fakeAfterTurn(provider: "codex" | "omp" = "codex") {
   const fake = fakeAgent();
   const work = new AgentWork();
-  const compactor = new CodexCompactor(work, report);
+  const compactor = new AfterTurnCompactor(work, report);
   const context = {
+    provider,
     agent: fake.agent,
     pause: (ms: number, signal?: AbortSignal) =>
       ms > 60_000
         ? new Promise<void>((resolve) => signal?.addEventListener("abort", () => resolve()))
         : Promise.resolve(),
-  } as unknown as CodexCompactionContext;
+  } as unknown as AfterTurnCompactionContext;
   /** Paseo reports a turn end to the plugin's hook. */
   const turnEnds = (turnId: string, outcome: Parameters<AgentWork["turnEnded"]>[1]["outcome"]) =>
     work.turnEnded(fake.agent.id, { turnId, outcome });
@@ -27,12 +31,14 @@ function fakeCodex() {
   return { ...fake, work, compactor, context, turnEnds, texts };
 }
 
-async function requested(codex: ReturnType<typeof fakeCodex>, instructions = "keep the plan") {
+const fakeCodex = () => fakeAfterTurn("codex");
+
+async function requested(codex: ReturnType<typeof fakeAfterTurn>, instructions = "keep the plan") {
   const result = await codex.compactor.request(codex.context, instructions, live());
   expect(result.isError).toBeUndefined();
 }
 
-describe("CodexCompactor.request", () => {
+describe("AfterTurnCompactor.request", () => {
   it("records the compaction for the running turn without queuing anything", async () => {
     const codex = fakeCodex();
     await requested(codex);
@@ -62,7 +68,7 @@ describe("CodexCompactor.request", () => {
   });
 });
 
-describe("CodexCompactor.settle", () => {
+describe("AfterTurnCompactor.settle (Codex)", () => {
   it("sends /compact once quiet and the continue message after the compaction turn", async () => {
     const codex = fakeCodex();
     await requested(codex);
@@ -204,5 +210,93 @@ describe("CodexCompactor.settle", () => {
     await codex.compactor.settle(codex.context, "turn-0", completed);
     expect(codex.state.metadata[PENDING]).toBeUndefined();
     expect(codex.texts()[0]).toContain("missed the end of the turn");
+  });
+});
+
+describe("AfterTurnCompactor.settle (omp)", () => {
+  it("sends /compact with instructions once quiet, then queues the continue message without repeating them", async () => {
+    const omp = fakeAfterTurn("omp");
+    await requested(omp, "preserve the decision");
+    omp.endTurn();
+    await omp.compactor.settle(omp.context, TURN, completed);
+    expect(omp.texts()).toHaveLength(2);
+    expect(omp.texts()[0]).toBe("/compact preserve the decision");
+    expect(omp.state.queue[0]?.behavior).toBe("interrupt");
+    const continued = omp.texts()[1] ?? "";
+    expect(continued).toMatch(/^<inserted-context source="paseo-continuity\/compact">/);
+    expect(continued).not.toContain("preserve the decision");
+    expect(omp.state.queue[1]?.behavior).toBe("queue");
+    expect(omp.state.metadata[PENDING]).toBeUndefined();
+  });
+
+  it("cancels with a notice when a message was steered into the requesting turn", async () => {
+    const omp = fakeAfterTurn("omp");
+    await requested(omp);
+    omp.state.lastUserMessageAt = "t1";
+    omp.endTurn();
+    await omp.compactor.settle(omp.context, TURN, completed);
+    expect(omp.texts()).toHaveLength(1);
+    expect(omp.texts()[0]).toContain("canceled");
+  });
+
+  it("notifies the agent when sending /compact fails and skips the continue message", async () => {
+    const omp = fakeAfterTurn("omp");
+    await requested(omp);
+    omp.endTurn();
+    const originalSend = omp.agent.send;
+    let first = true;
+    omp.agent.send = (text, options) => {
+      if (first) {
+        first = false;
+        return Promise.reject(new Error("omp rpc down"));
+      }
+      return originalSend(text, options);
+    };
+    await omp.compactor.settle(omp.context, TURN, completed);
+    expect(omp.texts()).toHaveLength(1);
+    expect(omp.texts()[0]).toContain("omp rpc down");
+  });
+
+  it("sends nothing when the plugin stops during the quiet wait", async () => {
+    const omp = fakeAfterTurn("omp");
+    await requested(omp);
+    omp.state.activeTurn = null;
+    const context = {
+      ...omp.context,
+      pause: async () => {
+        omp.work.stop();
+        omp.state.status = "idle";
+      },
+    };
+    await omp.compactor.settle(context, TURN, completed);
+    expect(omp.texts()).toEqual([]);
+  });
+
+  it("releases the agent task chain before sending the continue message", async () => {
+    const omp = fakeAfterTurn("omp");
+    await requested(omp);
+    omp.endTurn();
+    const originalSend = omp.agent.send;
+    let releaseContinue: () => void = () => {};
+    let sends = 0;
+    omp.agent.send = (text, options) => {
+      sends += 1;
+      if (sends === 2) {
+        return new Promise((resolve) => {
+          releaseContinue = () => resolve(originalSend(text, options));
+        });
+      }
+      return originalSend(text, options);
+    };
+    const settled = omp.compactor.settle(omp.context, TURN, completed);
+    await drain();
+    let ranWhileContinueBlocked = false;
+    await omp.work.run(omp.agent.id, async () => {
+      ranWhileContinueBlocked = true;
+    });
+    expect(ranWhileContinueBlocked).toBe(true);
+    releaseContinue();
+    await settled;
+    expect(omp.texts()).toHaveLength(2);
   });
 });

@@ -1,11 +1,11 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { AfterTurnCompactor, paseoCompactionContext } from "./server/after-turn-compaction.ts";
 import { AgentWork } from "./server/agent-work.ts";
-import { CodexCompactor, paseoCompactionContext } from "./server/codex-compaction.ts";
 import { compactTool, settleCompaction } from "./server/compaction.ts";
 import { recordCreation } from "./server/creation.ts";
 import { HandoffCoordinator, handoffTool, paseoHandoffContext } from "./server/handoff.ts";
 import { readPending } from "./server/pending.ts";
-import { isOwnToolRequest } from "./server/permissions.ts";
+import { ownToolApproval } from "./server/permissions.ts";
 import { StatusPublisher } from "./server/status-publisher.ts";
 import { StatusStore } from "./server/status-store.ts";
 import { systemGuidance } from "./shared/guidance.ts";
@@ -16,8 +16,8 @@ export default function contribute(server: PluginServerContext) {
   const publisher = new StatusPublisher(new StatusStore(), report);
   const work = new AgentWork();
   const handoffs = new HandoffCoordinator(work, report);
-  const codexCompactions = new CodexCompactor(work, report);
-  const tools = [compactTool(codexCompactions), handoffTool(handoffs)];
+  const afterTurnCompactions = new AfterTurnCompactor(work, report);
+  const tools = [compactTool(afterTurnCompactions), handoffTool(handoffs)];
   const toolNames = tools.map((tool) => tool.name);
 
   // The snapshot does not expose these settings, so a successor can only inherit them from here.
@@ -38,12 +38,11 @@ export default function contribute(server: PluginServerContext) {
     };
   });
 
-  // Claude Code's default mode and Codex's auto mode would prompt for the tools and stall the agent.
+  // Several harness modes prompt for plugin tools and would otherwise stall unattended runs.
   server.addHook("agent.permission.before", async ({ agent, request }, { paseo }) => {
-    if (!isOwnToolRequest(request, toolNames)) return;
-    await paseo.agents
-      .ref(agent.id)
-      .respondToPermission({ requestId: request.id, response: { behavior: "allow" } });
+    const response = ownToolApproval(request, toolNames);
+    if (response === undefined) return;
+    await paseo.agents.ref(agent.id).respondToPermission({ requestId: request.id, response });
   });
 
   server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
@@ -59,8 +58,8 @@ export default function contribute(server: PluginServerContext) {
         handoffs.settle(paseoHandoffContext(paseo, agent), turnId, outcome).catch(report);
         return;
       case "compact-after-turn":
-        codexCompactions
-          .settle(paseoCompactionContext(paseo, agent.id), turnId, outcome)
+        afterTurnCompactions
+          .settle(paseoCompactionContext(paseo, agent), turnId, outcome)
           .catch(report);
         return;
       case undefined:

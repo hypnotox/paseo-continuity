@@ -17,6 +17,8 @@ export type PaseoAgentQueueItem = Awaited<
 
 export type JsonValue = PluginHooks["agent.turn.after"]["payload"]["agent"]["metadata"][string];
 export type AgentPermissionRequest = PluginHooks["agent.permission.before"]["payload"]["request"];
+export type AgentPermissionResponse =
+  PluginHooks["agent.permission.after"]["payload"]["resolution"];
 export type AgentSessionConfig = PluginHooks["agent.create.before"]["request"]["config"];
 export type McpServerConfig = NonNullable<AgentSessionConfig["mcpServers"]>[string];
 export type ToolPolicy = NonNullable<AgentSessionConfig["toolPolicy"]>;

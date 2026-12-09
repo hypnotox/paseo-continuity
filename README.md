@@ -2,7 +2,7 @@
 
 Keeps coding agents effective across long sessions. As a session's context fills, a lightweight harness hook warns the agent mid-turn; at a safe checkpoint of its own choosing, the agent compacts its context or hands off to a fresh agent and keeps working without you stepping in.
 
-Supports **Claude Code**, **Antigravity** (`agy`), **OpenCode**, and **Codex**:
+Supports **Claude Code**, **Antigravity** (`agy`), **OpenCode**, **Codex**, and **omp**:
 
 - **Inside [Paseo](https://paseo.sh):** One Paseo plugin gives every agent `compact_session` and `handoff_session`, auto-approves them, and publishes context usage. Per-harness sensing injects pressure notices mid-turn.
 - **Outside Paseo:** Sensing integrations still run on their own and tell the agent to ask you to run `/compact` when pressure climbs.
@@ -12,6 +12,7 @@ Supports **Claude Code**, **Antigravity** (`agy`), **OpenCode**, and **Codex**:
 - **Node.js 22+** on `PATH` for the sensing hooks (nothing to build or `npm install`—every hook is a single committed JavaScript bundle)
 - **Paseo 0.19.3+** (optional; required for `compact_session` and `handoff_session`)
 - **OpenCode 2+** (if using OpenCode)
+- **omp 19.4+** (if using omp)
 
 ## Installation
 
@@ -123,11 +124,28 @@ The installer previews every change and asks before writing (`--yes` skips confi
 
 </details>
 
+<details>
+<summary><strong>omp (Oh My Pi)</strong></summary>
+
+```bash
+omp plugin install github:hypnotox/paseo-continuity
+```
+
+For a local checkout: `omp plugin link /path/to/paseo-continuity` (or one session with `omp -e /path/to/paseo-continuity/dist/omp-extension.mjs`). To drive `omp` from Paseo, make sure the `omp` provider is enabled in Paseo's configuration.
+
+**Specifics**
+
+- **Injection:** In-process extension running in the `context` hook (skipping subagents), appending a transient custom message on every model call while pressure is `medium`, `high`, or `critical` (silent at `low`, and never stored in session history).
+- **Context limit:** Reads live token usage, window size, and `omp`'s exact auto-compaction threshold directly from `ctx.getContextBreakdown()` (falling back to `ctx.getContextUsage()`).
+- **Turn-end compaction:** Because Paseo runs `omp`'s `/compact` out of band (aborting active turns), the plugin waits until the agent is idle with an empty queue before sending `/compact <instructions>` (which `omp` honors), then queues the continue message.
+
+</details>
+
 ## How it works
 
 ### Pressure levels
 
-Sensing inserts a single `<inserted-context source="paseo-continuity/pressure">` line only when the pressure level changes, and resets silently after compaction. A level triggers when the percentage of the context limit, the absolute token count, or the remaining-token reserve is reached (whichever comes first):
+Sensing inserts a single `<inserted-context source="paseo-continuity/pressure">` line only when the pressure level changes—or transiently per request on `omp`, where it is never stored in history—and resets silently after compaction. A level triggers when the percentage of the context limit, the absolute token count, or the remaining-token reserve is reached (whichever comes first):
 
 | Level | % of limit | Tokens | Reserve | Advice |
 |---|---|---|---|---|
@@ -175,7 +193,7 @@ Invalid JSON or missing fields are logged to hook stderr and fall back to the de
 ## Behavior and limits
 
 - **Turns settle first:** Actions wait for the requesting turn to finish. Stopping a turn cancels a pending compaction or handoff.
-- **User messages take precedence on handoff:** Any queued or steered message cancels a pending handoff and notifies the agent so it can answer you with full context. On Claude Code, Antigravity, and OpenCode, messages queued before `compact_session` run first; on Codex, any message arriving before the agent goes quiet cancels compaction with a notice.
+- **User messages take precedence on handoff:** Any queued or steered message cancels a pending handoff and notifies the agent so it can answer you with full context. On Claude Code, Antigravity, and OpenCode, messages queued before `compact_session` run first; on Codex and `omp`, any message arriving before the agent goes quiet cancels compaction with a notice.
 - **No handoff with open subagents:** `handoff_session` refuses while non-archived subagents exist (archiving the parent would archive or detach them) and points the agent to `compact_session`.
 - **Pre-existing agents on handoff:** System prompt, MCP servers, and tool policy are captured when an agent is created (`agent.create.before`), so agents created before the plugin was installed hand off without those settings. Captured settings are stored in agent metadata, which is readable through the daemon API (including any credentials in MCP server definitions). Provider options and launch environment are not carried over.
 - **Compaction failures:** Failed compactions still report completed turns on Claude Code and Antigravity, so the post-compaction message is neutral and tells the agent how to recognize if compaction did not run.

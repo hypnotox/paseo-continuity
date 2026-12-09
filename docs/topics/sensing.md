@@ -1,7 +1,7 @@
 ---
 type: Project Topic
 title: Sensing hooks
-description: How the Claude Code, Antigravity, and Codex hooks and the OpenCode plugin measure context usage, find where their harness compacts on its own, remember the announced level, and insert pressure lines, and how they are bundled, packaged, and installed; read before changing sensing/, the bundles, the harness manifests, the Codex install command, or the package's OpenCode entry.
+description: How the Claude Code, Antigravity, and Codex hooks, the OpenCode plugin, and the omp extension measure context usage, find where their harness compacts on its own, remember or re-emit pressure notices, and insert them, and how they are bundled, packaged, and installed; read before changing sensing/, the bundles, the harness manifests, the Codex install command, or package.json plugin entries.
 paths:
   - "sensing/**"
   - "dist/**"
@@ -45,6 +45,15 @@ Each hook reads the last 1 MB of the harness transcript and delegates to `runSen
 - **Injection and reset:** On level change, writes session instruction entry `paseo-continuity-pressure` AND appends a system message to the current request (OpenCode otherwise applies instruction entries one step later). Because OpenCode's compaction preserves recent messages (~15K tokens by default) verbatim, clearing an announced level writes `pressureResetNotice` to both the entry and the request to supersede any surviving line.
 - **State and fault isolation:** Persists level and compaction time in `ctx.storage` under `pressure/<session ID>` (survives restarts; never cleaned up). Errors log to server stderr and leave the request untouched; passes timing out after 5 s let the call proceed.
 
+## omp extension
+
+`dist/omp-extension.mjs` is an in-process `omp` extension (`sensing/omp/extension.ts`, `sensing/omp/sensing.ts`), established with `omp` 19.4.9 and Paseo 0.19.3. It does not read `PASEO_AGENT_ID` or status files because `omp` exposes live usage, auto-compaction thresholds, and active tools directly.
+
+- **Hook timing and injection:** Registers `pi.on("context", async (event, ctx) => ...)` and returns a new `{ messages: [...event.messages, customMsg] }` (never mutating `event.messages`) with `role: "custom"`, `customType: "paseo-continuity-pressure"`, and `display: false`. `omp` passes `custom` messages through `convertToLlm` without persisting them in session history, so the extension emits on every model call while pressure is `medium`, `high`, or `critical`, stays silent at `low`, and needs no persisted level state or post-compaction reset notice.
+- **Readings:** Calls `ctx.getContextBreakdown()` for `usedTokens`, `contextWindow`, and `thresholdTokens` (falling back field-by-field to `ctx.getContextUsage()` only when core breakdown fields are absent). Non-positive readings are ignored so cold starts or unset models never trigger false critical notices. Subagents (`ctx.agent?.kind === "sub"`) are skipped.
+- **Tool detection:** Calls `pi.getActiveTools()` inside the `context` handler (never at extension load time, where `omp` throws because the runtime is not initialized) and targets `tools` when `compact_session` or `handoff_session` is active.
+- **Fault isolation:** Any error in the handler logs to `console.error` and returns `undefined`, leaving the model call untouched.
+
 ## Where each harness compacts
 
 Pressure levels measure against the context limit—where automatic compaction triggers, or the context window if smaller. Each integration resolves its harness's limit from local configuration:
@@ -75,12 +84,17 @@ Pressure levels measure against the context limit—where automatic compaction t
 - Follows `AGY_CLI_AUTO_COMPACT_OVERRIDE` (1.5.15+: tokens, `K`/`M` suffix, or `%` of window).
 - Without an override, Antigravity's server picks the point invisibly to hooks, so the window stands in; outside Paseo the window is also unknown and only absolute token limits apply.
 
+### omp (`sensing/omp/sensing.ts`, omp 19.4.9)
+
+- Reads `thresholdTokens` and `contextWindow` directly from `ctx.getContextBreakdown()`, using `min(thresholdTokens, contextWindow)` when both are positive and `contextWindow` when auto-compaction is off (`thresholdTokens` absent). No harness config files need to be parsed.
+
 ## Packaging
 
 - **Multi-harness root:** The repository root is both the Claude Code plugin (`.claude-plugin/`, `hooks/hooks.json`) and the Antigravity plugin (`plugin.json`, root `hooks.json`). Verified with Paseo 0.19.3, Claude Code 2.1.339, and Antigravity 1.5.26: each harness reads only its own hook declarations. Antigravity uses relative `node ./dist/…` commands (advised by its validator over `${PLUGIN_ROOT}`).
 - **No root `.agents/hooks.json`:** Antigravity treats a root `.agents/hooks.json` as workspace configuration for anyone opening this repository, so it must never be added.
 - **Committed bundles:** `scripts/bundle.ts` bundles every entry into `dist/` with esbuild so harnesses run directly from a clone; `npm run bundle:check` guards freshness. `npm run check` runs `claude plugin validate .` and `agy plugin validate .`; CI runs `npm run check:ci` without them. `agy plugin install <path>` copies the directory and fails on sockets or special files.
 - **OpenCode entry:** `package.json` exposes `exports["./server"]` → `dist/opencode-plugin.mjs` (default export `{ id, setup }`) with inline minimal types instead of depending on `@opencode/plugin` (which pulls Electron/Vite peers). `opencode plugin add git+<url>` uses OpenCode's embedded npm, so `package.json` must have no `build`, `prepare`, or install-time script.
+- **omp entry:** `package.json` declares `"omp": { "extensions": ["./dist/omp-extension.mjs"] }` with inline minimal types (no `@oh-my-pi/*` dependency). `omp plugin install github:<owner>/<repo>` installs via Bun (`omp plugin link <path>` links a local checkout).
 
 ## Codex installation
 
@@ -93,9 +107,10 @@ Codex silently skips untrusted hooks in `codex exec` and `app-server` (which Pas
 
 ## Verifying changes
 
-- **Unit tests:** Cover compaction points, transcript readers against content-free probe fixtures (including compactions), sensing cores, throwaway-`HOME` passes, OpenCode and Codex config readers, `hooks.json` edits, bundled hook processes, and importing the bundled OpenCode plugin with a substitute context.
+- **Unit tests:** Cover compaction points, transcript readers against content-free probe fixtures (including compactions), sensing cores, throwaway-`HOME` passes, OpenCode and Codex config readers, `hooks.json` edits, bundled hook processes, importing the bundled OpenCode plugin with a substitute context, and `omp` usage/notice logic plus importing the bundled `dist/omp-extension.mjs` with a fake extension API.
 - **Live checks (isolated only):** Set `PASEO_CONTINUITY_THRESHOLDS` low—including a run low enough to trigger on the first tool call, exercising cold-start status handling—and ask for sequential tool calls:
   - **Claude Code:** Throwaway `CLAUDE_CONFIG_DIR` with `claude plugin marketplace add` + `claude plugin install` (or `--plugin-dir <checkout>` outside Paseo).
   - **Antigravity:** Throwaway `HOME` with `agy plugin install <clean-copy>` (and project `.agents/hooks.json` in a throwaway directory when testing inside Paseo if auth prevents a blank `HOME`). Do not run Antigravity under a daemon whose `XDG_CONFIG_HOME` is overridden for OpenCode (hides Antigravity's auth scope), and preserve `ANTIGRAVITY_APP_DATA_DIR` when relying on existing auth.
   - **OpenCode:** Throwaway `XDG_{CONFIG,DATA,STATE,CACHE}_HOME` with `opencode plugin add git+file://<checkout>` (inherited by Paseo's OpenCode server from the daemon's environment).
   - **Codex:** Throwaway `CODEX_HOME` with a temporary copy of `auth.json`, run `dist/codex-install.mjs --yes`, test via `codex app-server` or the isolated Paseo daemon, and delete the copied credentials afterwards.
+  - **omp:** Throwaway `HOME` with `omp plugin link <clean-copy>` to verify plugin registration; standalone `omp -p --no-extensions --no-session -e <bundle>` outside Paseo; inside Paseo on the isolated daemon (`agents.providers.omp.enabled: true`) with a throwaway project `.omp/config.yml` listing the bundle in `extensions`.

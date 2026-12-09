@@ -6,7 +6,7 @@ import {
 } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { COMPACT_TOOL_DESCRIPTION, continueAfterCompaction } from "../shared/guidance.ts";
-import { type CodexCompactor, paseoCompactionContext } from "./codex-compaction.ts";
+import { type AfterTurnCompactor, paseoCompactionContext } from "./after-turn-compaction.ts";
 import type { PaseoAgentHandle } from "./paseo-types.ts";
 import { OWN_MESSAGE_PREFIX, pendingConflict, pendingMetadata, readPending } from "./pending.ts";
 import { compactsOutOfBand, dropsCompactionInstructions } from "./providers.ts";
@@ -83,8 +83,8 @@ export async function settleCompaction(
   if (held) await withdraw(agent, pending.messageIds);
 }
 
-/** `compact_session`: queued on most providers, after the turn through `codex` on Codex. */
-export function compactTool(codex: CodexCompactor) {
+/** `compact_session`: queued on most providers, after the turn on Codex and omp. */
+export function compactTool(afterTurn: AfterTurnCompactor) {
   return defineAgentTool({
     name: "compact_session",
     title: "Compact session",
@@ -98,7 +98,7 @@ export function compactTool(codex: CodexCompactor) {
     }),
     execute: ({ instructions }, { agent, paseo, signal }) => {
       if (compactsOutOfBand(agent.provider)) {
-        return codex.request(paseoCompactionContext(paseo, agent.id), instructions, signal);
+        return afterTurn.request(paseoCompactionContext(paseo, agent), instructions, signal);
       }
       return requestCompaction(paseo.agents.ref(agent.id), agent.provider, instructions, signal);
     },

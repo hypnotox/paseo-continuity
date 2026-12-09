@@ -29,10 +29,11 @@ A level is reached at a fraction of the context limit, at an absolute token coun
 
 ## Announcements and reset
 
-- `observe` (`shared/pressure-state.ts`) announces a level only when it changes—harnesses store inserted lines in transcripts, so repeating them wastes context. The initial `low` level is never announced.
+- `observe` (`shared/pressure-state.ts`) announces a level only when it changes—harnesses that store inserted lines in transcripts would otherwise waste context repeating them. The initial `low` level is never announced.
 - After compaction, `afterCompaction` resets to `low` silently and ignores samples produced at or before the compaction timestamp, preventing stale pre-compaction readings from re-raising the level.
 - Sample timestamps represent when the harness or Paseo produced the usage (for status files, when the plugin saw usage change), not when the hook read it.
-- `sense` (`sensing/sense.ts`) applies these rules uniformly and returns `cleared` when a compaction reset an announced level. Harnesses whose compaction keeps recent messages verbatim (such as OpenCode) then emit `pressureResetNotice` to supersede the surviving pressure line.
+- `sense` (`sensing/sense.ts`) applies these rules uniformly for stateful hooks and plugins, and returns `cleared` when a compaction reset an announced level. Harnesses whose compaction keeps recent messages verbatim (such as OpenCode) then emit `pressureResetNotice` to supersede the surviving pressure line.
+- `omp` injects transiently per model request in `pi.on("context", ...)` (never stored in history), so it emits on every call while `level !== "low"` and needs no persisted level state or post-compaction reset notice.
 
 ## Advice
 
@@ -41,7 +42,7 @@ A level is reached at a fraction of the context limit, at an absolute token coun
 - **`tools` audience:** Names `compact_session` and `handoff_session`.
 - **`user` audience:** For sessions without the Paseo plugin; asks the user to run `/compact`.
 
-Claude Code, Antigravity, and Codex hooks choose the audience from the presence of the Paseo status file; the OpenCode plugin checks the outgoing request's tool list.
+Claude Code, Antigravity, and Codex hooks choose the audience from the presence of the Paseo status file; the OpenCode plugin checks the outgoing request's tool list; the `omp` extension checks `pi.getActiveTools()`.
 
 ## Status files
 

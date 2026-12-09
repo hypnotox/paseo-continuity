@@ -4,7 +4,8 @@
     "index.server.ts",
     "sensing/*/hook.ts",
     "sensing/opencode/plugin.ts",
-    "sensing/codex/install.ts"
+    "sensing/codex/install.ts",
+    "sensing/omp/extension.ts"
   ],
   "ignore": ["dist/**"],
   "ignoreBinaries": ["agy", "codex"]

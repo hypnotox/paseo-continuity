@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { AgentToolResult, PluginTurnOutcome } from "@getpaseo/plugin/server";
+import type { AgentToolResult, PluginHookAgent, PluginTurnOutcome } from "@getpaseo/plugin/server";
 import {
   canceledByCompaction,
   compactionCanceled,
@@ -9,6 +9,7 @@ import {
 import type { AgentWork, TurnEnd } from "./agent-work.ts";
 import type { PaseoAgentHandle, PaseoApi } from "./paseo-types.ts";
 import { OWN_MESSAGE_PREFIX, pendingMetadata } from "./pending.ts";
+import { compactsAsAutonomousTurn, dropsCompactionInstructions } from "./providers.ts";
 import {
   beginTurnAction,
   clearTurnAction,
@@ -21,15 +22,16 @@ import {
   type TurnActionAgent,
 } from "./turn-action.ts";
 
-/** The parts of Paseo's agent handle the Codex compaction path uses. */
-export type CodexCompactionAgent = TurnActionAgent &
+/** The parts of Paseo's agent handle the after-turn compaction path uses. */
+export type AfterTurnCompactionAgent = TurnActionAgent &
   Pick<PaseoAgentHandle, "current"> & {
     readonly timeline: Pick<PaseoAgentHandle["timeline"], "refetch">;
   };
 
 /** Paseo operations around the agent; `paseoCompactionContext` binds them, tests substitute them. */
-export interface CodexCompactionContext {
-  readonly agent: CodexCompactionAgent;
+export interface AfterTurnCompactionContext {
+  readonly provider: string;
+  readonly agent: AfterTurnCompactionAgent;
   /** Resolves after `ms`, or as soon as `signal` aborts. */
   pause(ms: number, signal?: AbortSignal): Promise<void>;
 }
@@ -40,7 +42,7 @@ interface CanceledPrompt {
   readonly hadImages: boolean;
 }
 
-/** How long a compaction may run before the continue message is sent anyway. */
+/** How long a Codex compaction turn may run before the continue message is sent anyway. */
 const COMPACTION_TIMEOUT_MS = 15 * 60_000;
 /** Timeline turns read for a canceled turn's message; the canceled turn is among the last. */
 const TIMELINE_TURNS = 10;
@@ -53,8 +55,10 @@ function describe(error: unknown): string {
 }
 
 /** The message after compaction: the continue notice, then any user messages compaction canceled. */
-function continueMessage(instructions: string, prompts: readonly CanceledPrompt[]): string {
-  // Codex's compaction drops the instructions, so the continue message carries them.
+function continueMessage(
+  instructions: string | undefined,
+  prompts: readonly CanceledPrompt[],
+): string {
   const parts = [continueAfterCompaction(instructions)];
   if (prompts.length > 0) {
     parts.push(canceledByCompaction(prompts.some((prompt) => prompt.hadImages)));
@@ -64,16 +68,19 @@ function continueMessage(instructions: string, prompts: readonly CanceledPrompt[
 }
 
 /**
- * Compaction for Codex, which runs `/compact` at once even when queued and
- * cancels the running turn. The tool records the request; when the turn that
- * made it completes and the agent is quiet, the plugin sends `/compact`, waits
- * for the compaction turn, and sends the continue message. A user message
- * that started a turn in the gap is canceled by Codex and not rerun, so the
- * plugin reads it from the timeline and sends it again after the continue
- * notice. A message that arrives before the agent is quiet cancels the
- * compaction, and the agent is told why.
+ * Compaction for providers where Paseo runs `/compact` out of band even when
+ * queued, aborting or cancelling a running turn (Codex and omp). The tool
+ * records the request; when the requesting turn completes and the agent is
+ * quiet, the plugin sends `/compact` and then continues:
+ * - On Codex (`compactsAsAutonomousTurn`), it waits for the `autonomous-`
+ *   compaction turn, recovers any user prompt canceled in the gap from the
+ *   timeline, and repeats instructions in the continue message.
+ * - On omp, `/compact <instructions>` honors custom instructions and runs
+ *   under Paseo's foreground mutation lock with no turn events, so the
+ *   continue message is sent immediately outside the agent's task chain and
+ *   serializes behind compaction.
  */
-export class CodexCompactor {
+export class AfterTurnCompactor {
   readonly #work: AgentWork;
   readonly #report: (error: unknown) => void;
 
@@ -83,7 +90,7 @@ export class CodexCompactor {
   }
 
   async request(
-    context: CodexCompactionContext,
+    context: AfterTurnCompactionContext,
     instructions: string,
     signal: AbortSignal,
   ): Promise<AgentToolResult> {
@@ -108,15 +115,15 @@ export class CodexCompactor {
    * Settles a pending compaction when a turn ends: a stopped or failed turn
    * cancels it, and so do a missed turn end and user input steered into the
    * turn. Claiming, the quiet check, and `/compact` run in the agent's task
-   * chain; the wait for the compaction turn runs after it, so later tasks for
-   * the agent need not wait for compaction.
+   * chain; waiting or sending the continue message runs after it, so later
+   * tasks for the agent do not block behind compaction.
    */
   async settle(
-    context: CodexCompactionContext,
+    context: AfterTurnCompactionContext,
     turnId: string | null,
     outcome: PluginTurnOutcome,
   ): Promise<void> {
-    const { agent } = context;
+    const { agent, provider } = context;
     let finish: (() => Promise<void>) | undefined;
     await this.#work.run(agent.id, async () => {
       const settled = await settleTurnAction(agent, "compact-after-turn", turnId, outcome);
@@ -126,21 +133,44 @@ export class CodexCompactor {
       if ((agent.current()?.lastUserMessageAt ?? null) !== action.userMessageAt) {
         return this.#notify(agent, { reason: "messages" });
       }
-      finish = await this.#start(context, action.turnId, action.instructions);
+      finish = compactsAsAutonomousTurn(provider)
+        ? await this.#startAutonomous(context, action.turnId, action.instructions)
+        : await this.#startForeground(context, action.turnId, action.instructions);
     });
     await finish?.();
   }
 
+  /** Sends `/compact` (with instructions when the provider honors them) and notifies on failure. */
+  async #sendCompact(
+    agent: TurnActionAgent,
+    provider: string,
+    instructions: string,
+  ): Promise<boolean> {
+    const command = dropsCompactionInstructions(provider) ? "/compact" : `/compact ${instructions}`;
+    try {
+      await agent.send(command, {
+        activeTurnBehavior: "interrupt",
+        messageId: `${OWN_MESSAGE_PREFIX}compact-${randomUUID()}`,
+      });
+      return true;
+    } catch (error) {
+      await this.#notify(agent, { reason: "failed", error: describe(error) });
+      return false;
+    }
+  }
+
   /**
-   * Sends `/compact` once the agent is quiet and returns the rest of the
-   * compaction: waiting for its turn and sending the continue message.
+   * Codex path: sends `/compact` once quiet, watches for the `autonomous-`
+   * compaction turn (and any user turn canceled in the gap), then sends the
+   * continue message with instructions and recovered prompts.
    */
-  async #start(
-    context: CodexCompactionContext,
+  async #startAutonomous(
+    context: AfterTurnCompactionContext,
     endedTurnId: string,
     instructions: string,
   ): Promise<(() => Promise<void>) | undefined> {
-    const { agent } = context;
+    const { agent, provider } = context;
+    const carried = dropsCompactionInstructions(provider) ? instructions : undefined;
     const canceled: Promise<CanceledPrompt[]>[] = [];
     let compactionEnded: (end: TurnEnd) => void = () => {};
     const ended = new Promise<TurnEnd>((resolve) => {
@@ -165,20 +195,15 @@ export class CodexCompactor {
       return undefined;
     }
     sent = true;
-    try {
-      await agent.send("/compact", {
-        activeTurnBehavior: "interrupt",
-        messageId: `${OWN_MESSAGE_PREFIX}compact-${randomUUID()}`,
-      });
-    } catch (error) {
+    if (!(await this.#sendCompact(agent, provider, instructions))) {
       unwatch();
-      await this.#notify(agent, { reason: "failed", error: describe(error) });
       return undefined;
     }
     return async () => {
       const done = new AbortController();
       const { stopped } = this.#work;
       try {
+        if (stopped.aborted) return;
         const timeout = context.pause(
           COMPACTION_TIMEOUT_MS,
           AbortSignal.any([stopped, done.signal]),
@@ -187,7 +212,7 @@ export class CodexCompactor {
         // A stop of the compaction turn is the user's; the agent stays put.
         if (stopped.aborted || end?.outcome.kind === "canceled") return;
         const prompts = (await Promise.all(canceled)).flat();
-        await sendOwn(agent, continueMessage(instructions, prompts), "continue");
+        await sendOwn(agent, continueMessage(carried, prompts), "continue");
       } finally {
         done.abort();
         unwatch();
@@ -195,8 +220,35 @@ export class CodexCompactor {
     };
   }
 
+  /**
+   * omp path: sends `/compact <instructions>` once quiet, then queues the
+   * continue message outside the agent's task chain so Paseo's foreground
+   * mutation lock runs it right after compaction finishes.
+   */
+  async #startForeground(
+    context: AfterTurnCompactionContext,
+    endedTurnId: string,
+    instructions: string,
+  ): Promise<(() => Promise<void>) | undefined> {
+    const { agent, provider } = context;
+    const carried = dropsCompactionInstructions(provider) ? instructions : undefined;
+    const notQuiet = await quietOrCancellation(agent, endedTurnId, context.pause);
+    if (notQuiet !== undefined || this.#work.stopped.aborted) {
+      if (notQuiet !== undefined) await this.#notify(agent, notQuiet);
+      return undefined;
+    }
+    if (!(await this.#sendCompact(agent, provider, instructions))) return undefined;
+    return async () => {
+      if (this.#work.stopped.aborted) return;
+      await sendOwn(agent, continueAfterCompaction(carried), "continue");
+    };
+  }
+
   /** The user's messages in a turn, read from the timeline; the plugin's own sends are left out. */
-  async #promptsOf(agent: CodexCompactionAgent, turnId: string | null): Promise<CanceledPrompt[]> {
+  async #promptsOf(
+    agent: AfterTurnCompactionAgent,
+    turnId: string | null,
+  ): Promise<CanceledPrompt[]> {
     if (turnId === null) return [];
     try {
       const page = await agent.timeline.refetch({
@@ -222,12 +274,17 @@ export class CodexCompactor {
   }
 }
 
-/** Binds a Codex compaction to Paseo for the agent a hook or tool call names. */
-export function paseoCompactionContext(paseo: PaseoApi, agentId: string): CodexCompactionContext {
+/** Binds an after-turn compaction to Paseo for the agent a hook or tool call names. */
+export function paseoCompactionContext(
+  paseo: PaseoApi,
+  agent: Pick<PluginHookAgent, "id" | "provider">,
+): AfterTurnCompactionContext {
   return {
-    agent: paseo.agents.ref(agentId),
-    pause: (ms, signal) =>
-      new Promise((resolve) => {
+    provider: agent.provider,
+    agent: paseo.agents.ref(agent.id),
+    pause: (ms, signal) => {
+      if (signal?.aborted) return Promise.resolve();
+      return new Promise((resolve) => {
         const timer = setTimeout(resolve, ms);
         signal?.addEventListener(
           "abort",
@@ -237,6 +294,7 @@ export function paseoCompactionContext(paseo: PaseoApi, agentId: string): CodexC
           },
           { once: true },
         );
-      }),
+      });
+    },
   };
 }

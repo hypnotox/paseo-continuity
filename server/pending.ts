@@ -14,7 +14,7 @@ interface PendingCompaction {
 
 /**
  * A compaction that runs once the turn that requested it ends and the agent
- * is quiet, for Codex, which runs `/compact` at once even when queued.
+ * is quiet, for providers where Paseo runs `/compact` out of band (Codex and omp).
  */
 interface PendingCompactionAfterTurn {
   readonly kind: "compact-after-turn";

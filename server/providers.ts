@@ -1,8 +1,18 @@
 /**
- * Whether a provider runs `/compact` at once even when queued, cancelling the
- * running turn; Codex does, so its compaction waits for a quiet agent instead.
+ * Whether Paseo routes `/compact` through its out-of-band path even when
+ * queued, aborting or cancelling a running turn; Codex and omp do, so their
+ * compaction waits for the requesting turn to end and the agent to be quiet.
  */
 export function compactsOutOfBand(provider: string): boolean {
+  return provider === "codex" || provider === "omp";
+}
+
+/**
+ * Whether an out-of-band compaction runs asynchronously as its own
+ * `autonomous-` turn (Codex) rather than inside Paseo's foreground mutation
+ * lock with no turn events (omp).
+ */
+export function compactsAsAutonomousTurn(provider: string): boolean {
   return provider === "codex";
 }
 

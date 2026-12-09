@@ -22,9 +22,9 @@ The repository root is a Paseo plugin (`paseo-plugin.json` and `index.server.ts`
 
 ## Compaction
 
-`agent.open.before` attaches `compact_session` and `handoff_session` and appends guidance from `shared/guidance.ts` on interactive opens across all four providers.
+`agent.open.before` attaches `compact_session` and `handoff_session` and appends guidance from `shared/guidance.ts` on interactive opens across all five providers.
 
-Behavior of `/compact <instructions>` through Paseo (established with Paseo 0.19.3, Claude Code 2.1.339, Antigravity 1.5.26, OpenCode 2.4.5, Codex 0.174.0):
+Behavior of `/compact <instructions>` through Paseo (established with Paseo 0.19.3, Claude Code 2.1.339, Antigravity 1.5.26, OpenCode 2.4.5, Codex 0.174.0, omp 19.4.9):
 
 | Provider | Paseo mechanism | Instructions honored | Queued behind running turn |
 |---|---|---|---|
@@ -32,6 +32,7 @@ Behavior of `/compact <instructions>` through Paseo (established with Paseo 0.19
 | Antigravity | Passes `/compact <instructions>` over ACP | Yes | Yes (own turn; timeline shows reply) |
 | OpenCode | Calls session compaction API | No (dropped) | Yes (own turn) |
 | Codex | Calls `thread/compact/start` out of band | No (dropped) | No (cancels active turn; breaks queue) |
+| omp | Calls `runtimeSession.compact(instructions)` out of band | Yes | No (aborts active turn; runs under foreground mutation lock with no turn events) |
 
 ### Standard queued path (Claude Code, Antigravity, OpenCode)
 
@@ -41,14 +42,14 @@ Behavior of `/compact <instructions>` through Paseo (established with Paseo 0.19
 - The first `agent.turn.after` clears the pending action. If a stop ended the turn (or arrived while queuing), the plugin withdraws both messages so Paseo does not hold them for the user's next prompt. Cancellations that release the queue (such as an interrupting message) let compaction run.
 - A pending entry whose messages have left the queue is stale (a restarted plugin can miss `agent.turn.after`) and is replaced on the next request.
 
-### Codex path (`compactsOutOfBand`)
+### After-turn path (`compactsOutOfBand`: Codex and omp)
 
-Because Paseo runs Codex's `/compact` out of band (`server/providers.ts`), `compact_session` records `compact-after-turn` with the instructions and waits (`server/codex-compaction.ts`):
+Because Paseo runs `/compact` out of band on Codex and `omp` (`server/providers.ts`), `compact_session` records `compact-after-turn` with the instructions and waits (`server/after-turn-compaction.ts`):
 
-1. When the requesting turn completes, the plugin waits for a quiet agent (idle + empty queue, confirmed twice), sends `/compact` with `interrupt`, and waits up to 15 minutes for the compaction turn (reported by Paseo 0.19.3 with an `autonomous-` turn ID).
-2. The compaction wait runs outside the agent's task chain so other agent work does not block behind it. After compaction ends (or times out), the plugin queues the continue message carrying the instructions.
-3. **Race recovery:** If a user prompt starts a turn in the brief gap before `/compact` arrives, Codex cancels it without rerunning. The plugin reads that turn's user messages from the timeline and appends their text after the continue notice; images cannot be resent, and the notice says so.
-4. **Cancellations:** A message arriving before the agent is quiet, a steered message into the requesting turn (detected via last user message time), a stopped/failed requesting turn, or a failed `/compact` send cancels compaction with a notice. For a message queued during the requesting turn, Paseo has usually started its turn before `agent.turn.after`, so the notice follows the agent's answer. A stopped compaction turn ends without a continue message. A plugin restart during the wait loses the continue message.
+1. When the requesting turn completes, the plugin waits for a quiet agent (idle + empty queue, confirmed twice) and sends `/compact` with `interrupt` (with `<instructions>` on `omp`, which honors them; bare `/compact` on Codex, which drops them).
+2. **Codex (`compactsAsAutonomousTurn`):** Waits outside the agent's task chain up to 15 minutes for the compaction turn (reported by Paseo 0.19.3 with an `autonomous-` turn ID), then queues the continue message carrying the instructions. If a user prompt starts a turn in the brief gap before `/compact` arrives, Codex cancels it without rerunning; the plugin reads that turn's user messages from the timeline and appends their text after the continue notice (images cannot be resent, and the notice says so). A stopped compaction turn ends without a continue message; a plugin restart during the wait loses the continue message.
+3. **omp (foreground mutation lock):** Paseo's `omp` provider runs `runtimeSession.compact(instructions)` inside `AgentManager.runForegroundMutation` without emitting `agent.turn.after`. The plugin therefore queues the neutral continue message (without repeating instructions) immediately outside the agent's task chain, and Paseo serializes it behind compaction. A user prompt arriving in the narrow gap before `/compact` is aborted by `omp` (which resumes interrupted turns itself) without timeline recovery; stopping a running compaction may still run an already-dispatched continue message.
+4. **Cancellations (shared):** A message arriving before the agent is quiet, a steered message into the requesting turn (detected via last user message time), a stopped/failed requesting turn, or a failed `/compact` send cancels compaction with a notice. For a message queued during the requesting turn, Paseo has usually started its turn before `agent.turn.after`, so the notice follows the agent's answer.
 
 ## Handoff
 
@@ -62,12 +63,12 @@ Because Paseo runs Codex's `/compact` out of band (`server/providers.ts`), `comp
 
 ## Turn actions and coordination
 
-- `server/turn-action.ts` shares turn-end steps between handoff and Codex compaction: recording and re-reading pending state, claiming at turn end, quiet checks, and prepending notices ahead of withdrawn plain user messages.
+- `server/turn-action.ts` shares turn-end steps between handoff and after-turn compaction: recording and re-reading pending state, claiming at turn end, quiet checks, and prepending notices ahead of withdrawn plain user messages.
 - `AgentWork` (`server/agent-work.ts`) serializes per-agent tasks (so a queue watcher and turn end cannot race) and dispatches turn ends to waiters. `agent.turn.after` notifies waiters synchronously outside the task chain before settling the action named in metadata.
 
 ## Permissions
 
-Plugin tools reach agents through Paseo's injected MCP server (`paseo`), so they require `daemon.tools.enabled`. Claude Code's `default` mode, Antigravity's `default` mode, and Codex's `auto` mode prompt for them, each in a different request shape; `agent.permission.before` auto-approves this plugin's own tools (`server/permissions.ts`).
+Plugin tools reach agents through Paseo's injected MCP server (`paseo`)—or as native host tools on `omp`—so they require `daemon.tools.enabled`. Claude Code's `default` mode, Antigravity's `default` mode, Codex's `auto` mode, and `omp`'s `ask` mode prompt for them, each in its own request shape; `agent.permission.before` auto-approves this plugin's own tools via `ownToolApproval` (`server/permissions.ts`). On `omp`, host-tool approvals arrive as `kind: "question"` (`name: "OMP select"`, `metadata.extensionUiMethod: "select"`), where plain `{ behavior: "allow" }` is treated as denied—the response must supply `{ updatedInput: { answers: { [answerHeader]: "Approve Once" | "Approve" } } }`.
 
 ## Status files
 
@@ -78,7 +79,7 @@ Plugin tools reach agents through Paseo's injected MCP server (`paseo`), so they
 
 ## Verifying changes
 
-- **Unit tests:** Cover wording, permission matching, pending metadata, creation capture, compaction, handoff, Codex compaction against fake handles (`tests/fake-agent.ts`), status publisher, and status store.
-- **Live Paseo checks:** Run an isolated daemon (`paseo daemon run --home <tmp>` with a throwaway port, `pluginsEnabled: true`, and `daemon.tools.enabled: true`), install the plugin with `paseo plugin install <git-url-or-path>`, and use throwaway agents. Release and acceptance checks must install from a clean Git clone without `node_modules`, because installing a checkout with `node_modules` present masks Paseo bundler resolution failures. Unset `PASEO_AGENT_ID`, `PASEO_WORKSPACE_ID`, `PASEO_AGENT_CWD`, and `PASEO_HOME` when running inside Paseo.
+- **Unit tests:** Cover wording, permission matching, pending metadata, creation capture, compaction, handoff, after-turn compaction (Codex and omp) against fake handles (`tests/fake-agent.ts`), status publisher, and status store.
+- **Live Paseo checks:** Run an isolated daemon (`paseo daemon run --home <tmp>` with a throwaway port, `pluginsEnabled: true`, `daemon.tools.enabled: true`, and `agents.providers.omp.enabled: true` when testing `omp`), install the plugin with `paseo plugin install <git-url-or-path>`, and use throwaway agents. Release and acceptance checks must install from a clean Git clone without `node_modules`, because installing a checkout with `node_modules` present masks Paseo bundler resolution failures. Unset `PASEO_AGENT_ID`, `PASEO_WORKSPACE_ID`, `PASEO_AGENT_CWD`, and `PASEO_HOME` when running inside Paseo.
 - **Antigravity caveat:** Antigravity agents started by any daemon write tool schemas into `~/.gemini/antigravity-cli/mcp/paseo/` (or `$ANTIGRAVITY_APP_DATA_DIR/mcp/paseo/` when set); remove probe-only files afterwards.
 - **Parent/systemPrompt tests:** Use `@getpaseo/client` over WebSocket to create agents with a parent and custom system prompt (the CLI does not expose those flags).
