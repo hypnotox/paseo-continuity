@@ -1,7 +1,7 @@
 ---
 type: Project Topic
 title: Paseo plugin
-description: How the Paseo plugin gives agents compact_session and handoff_session, runs them after the requesting turn, approves its own tools, and publishes per-agent status files; read before changing the plugin entry, server/, or the agent-facing wording.
+description: How the Paseo plugin gives agents compact_session and handoff_session, runs them after the requesting turn, approves its own tools, publishes per-agent status files, and keeps each agent's turn counter; read before changing the plugin entry, server/, or the agent-facing wording.
 paths:
   - "index.server.ts"
   - "paseo-plugin.json"
@@ -9,6 +9,8 @@ paths:
   - "shared/guidance.ts"
   - "shared/status.ts"
   - "shared/inserted-context.ts"
+  - "shared/session-stats.ts"
+  - "shared/stats-contract.ts"
 ---
 
 # Paseo plugin
@@ -61,7 +63,7 @@ Because Paseo runs `/compact` out of band on Codex and `omp` (`server/providers.
 - **Preconditions:** Refuses while non-archived subagents exist (agents labeled `paseo.parent-agent-id` that are not closed, because archiving the parent archives or detaches them), while messages are queued, or while another action is live.
 - **Pending state:** Records kickoff, requesting turn ID, and last user message time in `paseo-continuity` metadata, starts a queue watcher, and re-reads the entry (refusing if a stop or parallel `compact_session` replaced it). Stale entries whose turn no longer runs are cleared with a notice.
 - **Message cancellation:** Any queued message (caught by the watcher), steered message (moved last user message time at turn end), or stopped/interrupted/failed turn cancels the handoff with a wrapped notice. Because Paseo's queue cannot insert ahead of an item, plain user messages are withdrawn and re-sent with the notice prepended (keeping attachments); non-user senders, provider switches, and leading slash commands stay in place with the notice queued behind them. Plugin messages are identified by the `paseo-continuity-` ID prefix (`server/pending.ts`).
-- **Execution:** Runs outside `agent.turn.after` (which Paseo times out after 30 s). Waits up to 10 s for two quiet reads 250 ms apart (idle flickers briefly at turn boundaries), rechecks subagents, creates the successor without a prompt (`successorSpec`: same workspace, parent, title, background flag, provider, model, mode, thinking level), reconfirms the old agent is quiet (archiving the successor if a prompt intervened), sends the wrapped kickoff, and archives the old agent (notifying it not to continue if archiving fails).
+- **Execution:** Runs outside `agent.turn.after` (which Paseo times out after 30 s). Waits up to 10 s for two quiet reads 250 ms apart (idle flickers briefly at turn boundaries), rechecks subagents, creates the successor without a prompt (`successorSpec`: same workspace, parent, title, background flag, provider, model, mode, thinking level, and the turn counter's carried stats), reconfirms the old agent is quiet (archiving the successor if a prompt intervened), sends the wrapped kickoff as a plugin message (`paseo-continuity-kickoff-…`, so it does not reset the counter), and archives the old agent (notifying it not to continue if archiving fails).
 - **Creation settings:** `agent.create.before` captures `systemPrompt`, `mcpServers`, and `toolPolicy` in metadata (`server/creation.ts`), because agent snapshots omit them. This copy is readable through the daemon API, including any credentials in MCP server definitions. Provider options and launch environment are not carried over.
 - **Predecessor link:** `createSuccessor` sets the public metadata key `"paseo-continuity.predecessor"` to the immediate predecessor's agent ID (`origin.id`). Probing Paseo 0.19.3 with an isolated daemon and stub provider established that creation `metadata` on both `workspace.agents.create` and `agents.create` reaches `agent.create.before` (preserved by `recordCreation`), `agent.open.before` (`reason: "create"`), `agent.create.after`, and `agent.refresh()`. Because the handoff can still abort after creation (intervening prompt or failed kickoff send), creation does not prove replacement completed and a later handoff reuses the same predecessor ID; the predecessor stays unarchived until kickoff succeeds. `"paseo-continuity"` and `"paseo-continuity.creation"` remain internal.
 
@@ -74,16 +76,30 @@ Because Paseo runs `/compact` out of band on Codex and `omp` (`server/providers.
 
 Plugin tools reach agents through Paseo's injected MCP server (`paseo`)—or as native host tools on `omp`—so they require `daemon.tools.enabled`. Claude Code's `default` mode, Antigravity's `default` mode, Codex's `auto` mode, and `omp`'s `ask` mode prompt for them, each in its own request shape; `agent.permission.before` auto-approves this plugin's own tools via `ownToolApproval` (`server/permissions.ts`). Since Paseo 0.20, MCP tool requests from Claude Code, Antigravity, and Codex carry `request.mcp` (`{ server, tool }`), which decides when present. Antigravity's requests no longer match the older shape: they are named `paseo.<tool>` instead of `call_mcp_tool`, while `input` still holds `ServerName`, `ToolName`, and `Arguments` (established with Paseo 0.20.3 and Antigravity in `default` mode through an isolated daemon with throwaway agents: release 0.1.1 left `paseo.compact_session` waiting for approval). Requests without `request.mcp` (all on Paseo 0.19, and on 0.20 omp's host-tool questions and some Codex elicitations) fall back to each harness's own shape. On `omp`, host-tool approvals arrive as `kind: "question"` (`name: "OMP select"`, `metadata.extensionUiMethod: "select"`), where plain `{ behavior: "allow" }` is treated as denied—the response must supply `{ updatedInput: { answers: { [answerHeader]: "Approve Once" | "Approve" } } }`.
 
+## Turn counter
+
+Each agent's turn counter counts model steps, compactions, and handoffs since the last input and since its session started (`server/session-stats.ts`, `shared/session-stats.ts`). The sensing integrations count steps and compactions into counts files ([Sensing hooks](sensing.md#activity-counts)); the plugin adds handoffs, input marks, and continuity.
+
+- **State:** Metadata key `paseo-continuity.stats` holds the owner agent ID, counts carried from predecessors (session and since input), and the last input mark: its time and, once known, the counts files' totals at that time. Since-input counts place each occurrence by its time while the counts file keeps the times around the mark (the latest 64), so occurrences a hook counts late still land on the right side; the saved totals take over afterwards.
+- **Input:** `agent.turn.before` reads the turn from the timeline tail. Paseo 0.20.3 shows a person's text as a `user_message` and delivers agent messages, notifications (`agent_finished`, `agent_errored`, `agent_needs_permission`, `agent_closed`), schedules (`heartbeat`), and change request updates as completed tool calls with `paseo-agent-message:`, `paseo-system:`, or `paseo-change-request:` call IDs; an agent message names its sender in `agentMessage.sender.id`. A turn resets the counter when its leading delivered items, before the model's first output, include a `user_message` without the `paseo-continuity-` ID prefix or an `agent_message` from the agent's parent. Messages steered into a running turn never start one; a message that arrives after the agent settled starts a new turn and resets. The leading items are in the timeline when `agent.turn.before` runs (established with Paseo 0.20.3 and Claude Code 2.1.340 through an isolated daemon with throwaway agents).
+- **Sessions:** A handoff successor is created with the predecessor's view as carried counts plus one handoff, owned by the predecessor; the successor adopts stats whose owner matches its `paseo-continuity.predecessor` and rewrites the owner. Stats with any other owner, such as metadata copied into a new agent, start a new session. Paseo's fork builds a prompt for a new agent rather than copying the agent.
+- **Counts files:** Named by agent ID, or `opencode-<session id>` for OpenCode agents from `persistence.sessionId` (Paseo 0.20.3 reports Codex's thread ID, OpenCode's `ses_…` session ID, and Claude Code's session ID there; Antigravity's is a wrapped plugin value). The tracker watches the counts directory and removes an agent's counts when it is archived or removed, not when it closes, since a closed agent can resume.
+- **Subscription:** `session-stats` (`shared/stats-contract.ts`) takes an agent ID and pushes the view at once and whenever it changes, to each subscriber only views it has not seen.
+
+## Agent feed
+
+`AgentFeed` (`server/agent-feed.ts`) holds the one agent-list subscription and fans updates out to the status publisher and the turn counter. The first hook call or subscription handler starts it, since only those receive the Paseo API.
+
 ## Status files
 
-- Subscribes to agent updates on the first hook call (only hooks receive the Paseo API) and writes `~/.cache/paseo-continuity/agents/<agent id>.json` for every interactively opened agent (`server/status-publisher.ts`, `server/status-store.ts`).
+- Follows agent updates through the agent feed and writes `~/.cache/paseo-continuity/agents/<agent id>.json` for every interactively opened agent (`server/status-publisher.ts`, `server/status-store.ts`).
 - Writes `{ agentId }` immediately at session open—before Paseo reports any usage—so hooks know the continuity tools are present from the first tool call. Adds `usage` (used tokens, window size, timestamp) only when usage changes, avoiding noise from unrelated snapshot updates.
-- Paseo keeps `lastUsage` in memory only (empty after daemon restart; Claude/Codex update per model request, OpenCode per step, Antigravity on ACP `usage_update`).
+- Paseo keeps `lastUsage` in memory only (empty after daemon restart). Paseo 0.20.3 updates it on Claude Code at each request's `message_start` and `message_delta`, on Codex per response, on OpenCode per step, on Antigravity on ACP `usage_update`, and on `omp` from a poller during turns (read from its provider adapters).
 - Removes an agent's status file and sibling `<agent id>.*` hook state files on close or archive, and removes the whole directory on plugin stop. Writes and removals serialize per agent via atomic temp-file renames. The path ignores `XDG_CACHE_HOME` so the daemon and harness processes always agree.
 
 ## Verifying changes
 
-- **Unit tests:** Cover wording, permission matching, pending metadata, creation capture, queued compaction (against a fake timeline), handoff, after-turn compaction (Codex and omp) against fake handles (`tests/fake-agent.ts`), status publisher, and status store.
+- **Unit tests:** Cover wording, permission matching, pending metadata, creation capture, queued compaction (against a fake timeline), handoff, after-turn compaction (Codex and omp) against fake handles (`tests/fake-agent.ts`), status publisher, agent feed, status store, session stats, turn input classification, the stats tracker, and the counts store.
 - **Live Paseo checks:** Run an isolated daemon (`paseo daemon run --home <tmp>` with a throwaway port, `pluginsEnabled: true`, `daemon.tools.enabled: true`, and `agents.providers.omp.enabled: true` when testing `omp`), install the plugin with `paseo plugin install <git-url-or-path>`, and use throwaway agents. Release and acceptance checks must install from a clean Git clone without `node_modules`, because installing a checkout with `node_modules` present masks Paseo bundler resolution failures. Unset `PASEO_AGENT_ID`, `PASEO_WORKSPACE_ID`, `PASEO_AGENT_CWD`, and `PASEO_HOME` when running inside Paseo.
 - **Antigravity caveat:** Antigravity agents started by any daemon write tool schemas into `~/.gemini/antigravity-cli/mcp/paseo/` (or `$ANTIGRAVITY_APP_DATA_DIR/mcp/paseo/` when set); remove probe-only files afterwards.
 - **Parent/systemPrompt tests:** Use `@getpaseo/client` over WebSocket to create agents with a parent and custom system prompt (the CLI does not expose those flags).

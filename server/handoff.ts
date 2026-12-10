@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   type AgentToolResult,
   defineAgentTool,
@@ -14,8 +15,9 @@ import {
 } from "../shared/guidance.ts";
 import type { AgentWork } from "./agent-work.ts";
 import { type CreationSettings, readCreation } from "./creation.ts";
-import type { PaseoAgent, PaseoAgentHandle, PaseoApi } from "./paseo-types.ts";
-import { isOwnMessage, pendingMetadata } from "./pending.ts";
+import type { JsonValue, PaseoAgent, PaseoAgentHandle, PaseoApi } from "./paseo-types.ts";
+import { isOwnMessage, OWN_MESSAGE_PREFIX, pendingMetadata } from "./pending.ts";
+import { PREDECESSOR_KEY } from "./session-stats.ts";
 import {
   beginTurnAction,
   clearTurnAction,
@@ -46,6 +48,8 @@ export interface SuccessorSpec {
   readonly thinkingOptionId: string | undefined;
   readonly creation: CreationSettings;
   readonly predecessorAgentId: string;
+  /** Metadata the successor carries on, such as the session's turn counter. */
+  readonly carriedMetadata: Readonly<Record<string, JsonValue>>;
   readonly title: string | undefined;
   readonly background: boolean;
   readonly parentAgentId: string | undefined;
@@ -67,9 +71,6 @@ export interface HandoffContext {
 /** Paseo labels a subagent with its parent's ID. */
 const PARENT_LABEL = "paseo.parent-agent-id";
 
-/** Public metadata key on a handoff successor naming its immediate predecessor's Paseo agent ID. */
-const PREDECESSOR_KEY = "paseo-continuity.predecessor";
-
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -90,6 +91,7 @@ export function successorSpec(
     PaseoAgent,
     "provider" | "model" | "currentModeId" | "thinkingOptionId" | "metadata"
   >,
+  carriedMetadata: Readonly<Record<string, JsonValue>>,
 ): SuccessorSpec {
   return {
     provider: snapshot.model ? `${snapshot.provider}/${snapshot.model}` : snapshot.provider,
@@ -97,6 +99,7 @@ export function successorSpec(
     thinkingOptionId: snapshot.thinkingOptionId ?? undefined,
     creation: readCreation(snapshot.metadata),
     predecessorAgentId: origin.id,
+    carriedMetadata,
     title: origin.title ?? undefined,
     background: origin.background,
     parentAgentId: origin.parentAgentId ?? undefined,
@@ -115,11 +118,18 @@ export function successorSpec(
 export class HandoffCoordinator {
   readonly #work: AgentWork;
   readonly #report: (error: unknown) => void;
+  readonly #carry: (origin: PluginHookAgent) => Promise<Readonly<Record<string, JsonValue>>>;
   readonly #watches = new Map<string, () => void>();
 
-  constructor(work: AgentWork, report: (error: unknown) => void) {
+  /** `carry` gives the metadata a successor continues the session with. */
+  constructor(
+    work: AgentWork,
+    report: (error: unknown) => void,
+    carry: (origin: PluginHookAgent) => Promise<Readonly<Record<string, JsonValue>>>,
+  ) {
     this.#work = work;
     this.#report = report;
+    this.#carry = carry;
   }
 
   async request(
@@ -198,7 +208,12 @@ export class HandoffCoordinator {
     }
     let successor: Successor;
     try {
-      successor = await context.createSuccessor(successorSpec(context.origin, snapshot));
+      // A lost turn counter must not cost the handoff.
+      const carried = await this.#carry(context.origin).catch((error: unknown) => {
+        this.#report(error);
+        return {};
+      });
+      successor = await context.createSuccessor(successorSpec(context.origin, snapshot, carried));
     } catch (error) {
       return this.#notify(agent, { reason: "failed", error: describe(error) });
     }
@@ -210,7 +225,10 @@ export class HandoffCoordinator {
       return this.#notify(agent, { reason: "failed", error: "the agent did not stay idle" });
     }
     try {
-      await successor.send(successorKickoff(agent.id, kickoff));
+      // The plugin's own message: the session continues, so the turn counter is not reset.
+      await successor.send(successorKickoff(agent.id, kickoff), {
+        messageId: `${OWN_MESSAGE_PREFIX}kickoff-${randomUUID()}`,
+      });
     } catch (error) {
       await successor.archive().catch(this.#report);
       return this.#notify(agent, { reason: "failed", error: describe(error) });
@@ -276,7 +294,7 @@ export function paseoHandoffContext(paseo: PaseoApi, origin: PluginHookAgent): H
         config: { provider, modeId, thinkingOptionId, ...creation },
         title: spec.title,
         background: spec.background,
-        metadata: { [PREDECESSOR_KEY]: spec.predecessorAgentId },
+        metadata: { ...spec.carriedMetadata, [PREDECESSOR_KEY]: spec.predecessorAgentId },
         ...(spec.parentAgentId === undefined ? {} : { parent: spec.parentAgentId }),
       };
       if (spec.workspaceId !== undefined) {

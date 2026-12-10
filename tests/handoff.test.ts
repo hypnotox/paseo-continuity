@@ -31,7 +31,11 @@ function fakeWorld() {
   const state = Object.assign(base.state, {
     subagents: 0,
     created: [] as SuccessorSpec[],
-    successors: [] as { sent: string[]; archived: boolean }[],
+    successors: [] as {
+      sent: string[];
+      messageIds: (string | undefined)[];
+      archived: boolean;
+    }[],
     failCreate: undefined as string | undefined,
     onCreate: undefined as (() => void) | undefined,
   });
@@ -43,12 +47,17 @@ function fakeWorld() {
       if (state.failCreate !== undefined) throw new Error(state.failCreate);
       state.created.push(spec);
       state.onCreate?.();
-      const successor = { sent: [] as string[], archived: false };
+      const successor = {
+        sent: [] as string[],
+        messageIds: [] as (string | undefined)[],
+        archived: false,
+      };
       state.successors.push(successor);
       return {
         id: "successor",
-        send: async (text: string) => {
+        send: async (text: string, options?: { messageId?: string }) => {
           successor.sent.push(text);
+          successor.messageIds.push(options?.messageId);
         },
         archive: async () => {
           successor.archived = true;
@@ -62,10 +71,12 @@ function fakeWorld() {
 }
 
 const live = () => new AbortController().signal;
+const CARRIED = { "paseo-continuity.stats": { owner: ORIGIN.id } };
+const carry = async () => CARRIED;
 const completed = { kind: "completed" } as const;
 
 async function requested(world: ReturnType<typeof fakeWorld>, kickoff = "next") {
-  const coordinator = new HandoffCoordinator(new AgentWork(), report);
+  const coordinator = new HandoffCoordinator(new AgentWork(), report, carry);
   const result = await coordinator.request(world.context, kickoff, live());
   expect(result.isError).toBeUndefined();
   return coordinator;
@@ -86,7 +97,7 @@ describe("HandoffCoordinator.request", () => {
   it("refuses while subagents are not archived and points to compaction", async () => {
     const world = fakeWorld();
     world.state.subagents = 1;
-    const result = await new HandoffCoordinator(new AgentWork(), report).request(
+    const result = await new HandoffCoordinator(new AgentWork(), report, carry).request(
       world.context,
       "next",
       live(),
@@ -99,7 +110,7 @@ describe("HandoffCoordinator.request", () => {
   it("refuses while messages are queued", async () => {
     const world = fakeWorld();
     world.queues("question");
-    const result = await new HandoffCoordinator(new AgentWork(), report).request(
+    const result = await new HandoffCoordinator(new AgentWork(), report, carry).request(
       world.context,
       "next",
       live(),
@@ -119,7 +130,7 @@ describe("HandoffCoordinator.request", () => {
   it("refuses without a reported turn", async () => {
     const world = fakeWorld();
     world.state.activeTurn = null;
-    const result = await new HandoffCoordinator(new AgentWork(), report).request(
+    const result = await new HandoffCoordinator(new AgentWork(), report, carry).request(
       world.context,
       "next",
       live(),
@@ -129,7 +140,7 @@ describe("HandoffCoordinator.request", () => {
 
   it("refuses when a parallel compaction replaced its entry", async () => {
     const world = fakeWorld();
-    const coordinator = new HandoffCoordinator(new AgentWork(), report);
+    const coordinator = new HandoffCoordinator(new AgentWork(), report, carry);
     const setMetadata = world.context.agent.setMetadata;
     Object.assign(world.context.agent, {
       setMetadata: async (patch: Record<string, JsonValue>) => {
@@ -149,7 +160,7 @@ describe("HandoffCoordinator.request", () => {
     const world = fakeWorld();
     const stop = new AbortController();
     stop.abort();
-    const result = await new HandoffCoordinator(new AgentWork(), report).request(
+    const result = await new HandoffCoordinator(new AgentWork(), report, carry).request(
       world.context,
       "next",
       stop.signal,
@@ -174,10 +185,13 @@ describe("HandoffCoordinator.settle", () => {
         thinkingOptionId: "high",
         creation: { systemPrompt: "be terse" },
         predecessorAgentId: ORIGIN.id,
+        carriedMetadata: CARRIED,
       }),
     ]);
     const kickoff = world.state.successors[0]?.sent[0] ?? "";
     expect(kickoff).toMatch(/^<inserted-context source="paseo-continuity\/handoff">/);
+    // The plugin's own message, so the successor's turn counter keeps running.
+    expect(world.state.successors[0]?.messageIds[0]).toMatch(/^paseo-continuity-kickoff-/);
     expect(kickoff).toContain("do the next step");
     expect(world.state.archived).toBe(true);
     expect(world.state.metadata["paseo-continuity"]).toBeUndefined();
@@ -331,12 +345,14 @@ describe("successorSpec", () => {
       thinkingOptionId: null,
       metadata: {},
     } as const;
-    expect(successorSpec({ ...ORIGIN, workspaceId: null, parentAgentId: null }, snapshot)).toEqual({
+    const origin = { ...ORIGIN, workspaceId: null, parentAgentId: null };
+    expect(successorSpec(origin, snapshot, CARRIED)).toEqual({
       provider: "antigravity",
       modeId: undefined,
       thinkingOptionId: undefined,
       creation: {},
       predecessorAgentId: ORIGIN.id,
+      carriedMetadata: CARRIED,
       title: "worker",
       background: false,
       parentAgentId: undefined,
@@ -353,6 +369,7 @@ describe("paseoHandoffContext.createSuccessor", () => {
     thinkingOptionId: "high",
     creation: { systemPrompt: "be terse" },
     predecessorAgentId: ORIGIN.id,
+    carriedMetadata: CARRIED,
     title: "worker",
     background: false,
     parentAgentId: "parent-1",
@@ -393,7 +410,7 @@ describe("paseoHandoffContext.createSuccessor", () => {
       {
         workspaceId: "wks-1",
         options: expect.objectContaining({
-          metadata: { "paseo-continuity.predecessor": ORIGIN.id },
+          metadata: { ...CARRIED, "paseo-continuity.predecessor": ORIGIN.id },
         }),
       },
     ]);
@@ -409,7 +426,7 @@ describe("paseoHandoffContext.createSuccessor", () => {
     expect(plainCalls).toEqual([
       expect.objectContaining({
         cwd: "/work",
-        metadata: { "paseo-continuity.predecessor": ORIGIN.id },
+        metadata: { ...CARRIED, "paseo-continuity.predecessor": ORIGIN.id },
       }),
     ]);
   });

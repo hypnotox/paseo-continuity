@@ -4,6 +4,7 @@ title: Sensing hooks
 description: How the Claude Code, Antigravity, and Codex hooks, the OpenCode plugin, and the omp extension measure context usage, find where their harness compacts on its own, remember or re-emit pressure notices, insert them, and count model steps and compactions for the Paseo plugin, and how they are bundled, packaged, and installed; read before changing sensing/, the bundles, the harness manifests, the Codex install command, or package.json plugin entries.
 paths:
   - "sensing/**"
+  - "shared/activity.ts"
   - "dist/**"
   - "scripts/**"
   - "hooks.json"

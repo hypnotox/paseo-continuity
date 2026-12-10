@@ -1,0 +1,290 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import path from "node:path";
+import type { PluginHookAgent } from "@getpaseo/plugin/server";
+import { describe, expect, it } from "vitest";
+import { type CountsSource, CountsStore } from "../server/counts-store.ts";
+import type { PaseoAgentUpdate, PaseoApi } from "../server/paseo-types.ts";
+import { SessionStatsTracker } from "../server/session-stats.ts";
+import { inputTime } from "../server/turn-input.ts";
+import { type ActivityCounts, NO_ACTIVITY } from "../shared/activity.ts";
+import {
+  freshStats,
+  NO_COUNTS,
+  STATS_KEY,
+  type StatsView,
+  statsMetadata,
+  statsOf,
+  successorStats,
+  viewOf,
+  withInput,
+  withInputTotals,
+} from "../shared/session-stats.ts";
+
+const counts = (steps: number[], compactions: number[] = [], extra = 0): ActivityCounts => ({
+  steps: { total: steps.length + extra, recent: steps },
+  compactions: { total: compactions.length, recent: compactions },
+});
+
+describe("session stats", () => {
+  it("counts everything since the session started until the first input", () => {
+    const view = viewOf(freshStats("a"), counts([10, 20], [15]));
+    expect(view).toEqual({
+      sinceInput: { steps: 2, compactions: 1, handoffs: 0 },
+      session: { steps: 2, compactions: 1, handoffs: 0 },
+    });
+  });
+
+  it("places occurrences after the input by time, including late-counted earlier ones", () => {
+    const stats = withInput(freshStats("a"), 25);
+    expect(viewOf(stats, counts([10, 20, 30, 40], [15, 35])).sinceInput).toEqual({
+      steps: 2,
+      compactions: 1,
+      handoffs: 0,
+    });
+  });
+
+  it("stays exact through the input's totals once the kept times no longer reach it", () => {
+    const stats = withInputTotals(withInput(freshStats("a"), 25), counts([10, 20, 30]));
+    expect(stats.input).toEqual({ at: 25, steps: 2, compactions: 0 });
+    // Ten more steps later, the tally keeps only the last three times.
+    expect(viewOf(stats, counts([110, 120, 130], [], 10)).sinceInput.steps).toBe(11);
+    // Without saved totals, it shows at least what the tally keeps.
+    expect(
+      viewOf(withInput(freshStats("a"), 25), counts([110, 120], [], 10)).sinceInput.steps,
+    ).toBe(2);
+  });
+
+  it("carries a session across a handoff and continues it in the successor", () => {
+    const view: StatsView = {
+      sinceInput: { steps: 3, compactions: 1, handoffs: 0 },
+      session: { steps: 9, compactions: 2, handoffs: 1 },
+    };
+    const carried = statsMetadata(successorStats("old", view));
+    const adopted = statsOf("new", "old", carried);
+    expect(adopted.owner).toBe("new");
+    expect(viewOf(adopted, counts([5]))).toEqual({
+      sinceInput: { steps: 4, compactions: 1, handoffs: 1 },
+      session: { steps: 10, compactions: 2, handoffs: 2 },
+    });
+  });
+
+  it("starts a new session for stats it does not own, such as a fork's copy", () => {
+    const carried = statsMetadata(withInput(freshStats("other"), 5));
+    expect(statsOf("fork", undefined, carried)).toEqual(freshStats("fork"));
+    expect(statsOf("fork", "someone-else", carried)).toEqual(freshStats("fork"));
+    expect(statsOf("a", undefined, { owner: "a", carriedSession: {} })).toEqual(freshStats("a"));
+  });
+
+  it("round-trips through metadata", () => {
+    const stats = withInputTotals(withInput(freshStats("a"), 25), counts([10, 30]));
+    expect(statsOf("a", undefined, JSON.parse(JSON.stringify(statsMetadata(stats))))).toEqual(
+      stats,
+    );
+    expect(statsMetadata(freshStats("a"))).toEqual({
+      owner: "a",
+      carriedSession: NO_COUNTS,
+      carriedSinceInput: NO_COUNTS,
+      input: null,
+    });
+  });
+});
+
+type Entry = Parameters<typeof inputTime>[0][number];
+const entry = (turnId: string, timestamp: string, item: object) =>
+  ({ turnId, timestamp, item }) as unknown as Entry;
+const user = (messageId?: string) => ({ type: "user_message", text: "hi", messageId });
+const delivered = (name: string, senderId?: string) => ({
+  type: "tool_call",
+  callId: `paseo-agent-message:${name}`,
+  name,
+  status: "completed",
+  ...(senderId === undefined ? {} : { agentMessage: { sender: { id: senderId } } }),
+});
+const T = "2026-12-10T10:00:00.000Z";
+
+describe("inputTime", () => {
+  it("finds a person's message that starts the turn", () => {
+    const entries = [entry("t0", T, user()), entry("t1", T, user("m1"))];
+    expect(inputTime(entries, "t1", null)).toBe(Date.parse(T));
+  });
+
+  it("finds the parent's prompt but not other senders, notifications, or schedules", () => {
+    const from = (item: object) => [entry("t1", T, item)];
+    expect(inputTime(from(delivered("agent_message", "parent")), "t1", "parent")).toBe(
+      Date.parse(T),
+    );
+    expect(inputTime(from(delivered("agent_message", "child")), "t1", "parent")).toBeUndefined();
+    expect(inputTime(from(delivered("agent_message", "peer")), "t1", null)).toBeUndefined();
+    expect(inputTime(from(delivered("agent_finished")), "t1", "parent")).toBeUndefined();
+    const heartbeat = { ...delivered("heartbeat"), callId: "paseo-system:x" };
+    expect(inputTime(from(heartbeat), "t1", null)).toBeUndefined();
+  });
+
+  it("ignores the plugin's own messages and messages steered in after the model started", () => {
+    expect(inputTime([entry("t1", T, user("paseo-continuity-compact-1"))], "t1", null)).toBe(
+      undefined,
+    );
+    const steered = [
+      entry("t1", T, delivered("agent_finished")),
+      entry("t1", T, { type: "assistant_message", text: "working" }),
+      entry("t1", T, user("m2")),
+    ];
+    expect(inputTime(steered, "t1", null)).toBeUndefined();
+    // A notification batched with a person's message still starts with input.
+    const batched = [entry("t1", T, delivered("agent_finished")), entry("t1", T, user("m3"))];
+    expect(inputTime(batched, "t1", null)).toBe(Date.parse(T));
+  });
+});
+
+function fakeCounts(initial: Record<string, ActivityCounts> = {}) {
+  const files = new Map(Object.entries(initial));
+  const removed: string[] = [];
+  let notify: ((fileName: string) => void) | undefined;
+  const source: CountsSource = {
+    read: async (fileName) => files.get(fileName) ?? NO_ACTIVITY,
+    remove: async (fileName) => {
+      removed.push(fileName);
+      files.delete(fileName);
+    },
+    watch: (onChange) => {
+      notify = onChange;
+      return () => {
+        notify = undefined;
+      };
+    },
+  };
+  return {
+    source,
+    removed,
+    write(fileName: string, value: ActivityCounts) {
+      files.set(fileName, value);
+      notify?.(fileName);
+    },
+  };
+}
+
+function fakePaseo(entries: Entry[] = []) {
+  const metadata = new Map<string, Record<string, unknown>>();
+  const paseo = {
+    agents: {
+      ref: (id: string) => ({
+        setMetadata: async (patch: Record<string, unknown>) => {
+          metadata.set(id, { ...metadata.get(id), ...patch });
+        },
+        timeline: { refetch: async () => ({ entries }) },
+      }),
+    },
+  } as unknown as PaseoApi;
+  return { paseo, metadata };
+}
+
+const upsert = (agent: object) =>
+  ({
+    kind: "upsert",
+    agent: { archivedAt: null, provider: "claude", metadata: {}, ...agent },
+  }) as unknown as PaseoAgentUpdate;
+const hookAgent = (id: string, extra: object = {}) =>
+  ({ id, provider: "claude", parentAgentId: null, metadata: {}, ...extra }) as PluginHookAgent;
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+describe("SessionStatsTracker", () => {
+  it("pushes the view at once and when the agent's counts change", async () => {
+    const files = fakeCounts({ "a.json": counts([10]) });
+    const tracker = new SessionStatsTracker(files.source, (error) => expect.fail(String(error)));
+    const { paseo } = fakePaseo();
+    tracker.start(paseo);
+    tracker.apply(upsert({ id: "a" }));
+    const views: StatsView[] = [];
+    tracker.subscribe("a", (view) => views.push(view));
+    await settle();
+    files.write("a.json", counts([10, 20]));
+    files.write("other.json", counts([1]));
+    await settle();
+    expect(views.map((view) => view.sinceInput.steps)).toEqual([1, 2]);
+  });
+
+  it("resets the count since input when a person's message starts a turn", async () => {
+    const files = fakeCounts({ "a.json": counts([Date.parse(T) - 10, Date.parse(T) + 10]) });
+    const tracker = new SessionStatsTracker(files.source, (error) => expect.fail(String(error)));
+    const { paseo, metadata } = fakePaseo([entry("t1", T, user("m1"))]);
+    tracker.apply(upsert({ id: "a" }));
+    const views: StatsView[] = [];
+    tracker.subscribe("a", (view) => views.push(view));
+    await tracker.turnStarted(hookAgent("a"), "t1", paseo);
+    await settle();
+    expect(views.at(-1)).toEqual({
+      sinceInput: { steps: 1, compactions: 0, handoffs: 0 },
+      session: { steps: 2, compactions: 0, handoffs: 0 },
+    });
+    expect(metadata.get("a")?.[STATS_KEY]).toMatchObject({
+      owner: "a",
+      input: { at: Date.parse(T), steps: 1, compactions: 0 },
+    });
+  });
+
+  it("names OpenCode counts by session once Paseo reports it", async () => {
+    const files = fakeCounts({ "opencode-ses_1.json": counts([10, 20]) });
+    const tracker = new SessionStatsTracker(files.source, (error) => expect.fail(String(error)));
+    tracker.start(fakePaseo().paseo);
+    tracker.apply(upsert({ id: "a", provider: "opencode" }));
+    const views: StatsView[] = [];
+    tracker.subscribe("a", (view) => views.push(view));
+    await settle();
+    tracker.apply(upsert({ id: "a", provider: "opencode", persistence: { sessionId: "ses_1" } }));
+    await settle();
+    expect(views.map((view) => view.session.steps)).toEqual([0, 2]);
+  });
+
+  it("hands its session to a successor, which adopts it", async () => {
+    const files = fakeCounts({ "old.json": counts([10, 20]) });
+    const tracker = new SessionStatsTracker(files.source, (error) => expect.fail(String(error)));
+    const { paseo, metadata } = fakePaseo();
+    tracker.start(paseo);
+    tracker.apply(upsert({ id: "old" }));
+    const carried = await tracker.successorMetadata(hookAgent("old"));
+    tracker.apply(
+      upsert({ id: "new", metadata: { ...carried, "paseo-continuity.predecessor": "old" } }),
+    );
+    const views: StatsView[] = [];
+    tracker.subscribe("new", (view) => views.push(view));
+    await settle();
+    expect(views).toEqual([
+      {
+        sinceInput: { steps: 2, compactions: 0, handoffs: 1 },
+        session: { steps: 2, compactions: 0, handoffs: 1 },
+      },
+    ]);
+    expect(metadata.get("new")?.[STATS_KEY]).toMatchObject({ owner: "new" });
+  });
+
+  it("removes an archived agent's counts", async () => {
+    const files = fakeCounts({ "a.json": counts([10]) });
+    const tracker = new SessionStatsTracker(files.source, (error) => expect.fail(String(error)));
+    tracker.apply(upsert({ id: "a" }));
+    tracker.apply(upsert({ id: "a", archivedAt: "2026-12-10T00:00:00Z" }));
+    await settle();
+    expect(files.removed).toEqual(["a.json"]);
+  });
+});
+
+describe("CountsStore", () => {
+  it("reads, watches, and removes counts files in the home's counts directory", async () => {
+    const directory = path.join(homedir(), ".cache", "paseo-continuity", "counts");
+    const store = new CountsStore();
+    const changed: string[] = [];
+    const unwatch = store.watch(
+      (fileName) => changed.push(fileName),
+      (error) => expect.fail(String(error)),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await mkdir(directory, { recursive: true });
+    await writeFile(path.join(directory, "a.json"), JSON.stringify(counts([10])));
+    await expect.poll(() => changed).toContain("a.json");
+    expect(await store.read("a.json")).toEqual(counts([10]));
+    expect(await store.read("missing.json")).toEqual(NO_ACTIVITY);
+    await store.remove("a.json");
+    expect(await store.read("a.json")).toEqual(NO_ACTIVITY);
+    unwatch();
+  });
+});

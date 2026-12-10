@@ -1,5 +1,6 @@
 import type { PaseoAgentUpdate, PaseoApi } from "@getpaseo/client";
 import { describe, expect, it } from "vitest";
+import { AgentFeed } from "../server/agent-feed.ts";
 import { StatusPublisher, type StatusSink } from "../server/status-publisher.ts";
 import type { AgentStatus } from "../shared/status.ts";
 
@@ -56,6 +57,8 @@ const snapshot = (id: string, used: number | undefined, extra: Partial<Snapshot>
     ...extra,
   }) as unknown as Snapshot;
 
+const feed = (publisher: StatusPublisher) => new AgentFeed([(update) => publisher.apply(update)]);
+
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("StatusPublisher", () => {
@@ -64,7 +67,7 @@ describe("StatusPublisher", () => {
     const publisher = new StatusPublisher(sink, () => {});
     const { paseo, emit } = fakePaseo();
     publisher.equip("with-tools");
-    await publisher.start(paseo);
+    await feed(publisher).start(paseo);
     emit({ kind: "upsert", agent: snapshot("with-tools", 10) });
     emit({ kind: "upsert", agent: snapshot("with-tools", 10, { title: "renamed" }) });
     emit({ kind: "upsert", agent: snapshot("without-tools", 10) });
@@ -92,7 +95,7 @@ describe("StatusPublisher", () => {
     const { paseo, emit } = fakePaseo([snapshot("a", 10), snapshot("b", 10)]);
     publisher.equip("a");
     publisher.equip("b");
-    await publisher.start(paseo);
+    await feed(publisher).start(paseo);
     await settle();
     expect([...statuses.keys()].sort()).toEqual(["a", "b"]);
     emit({ kind: "upsert", agent: snapshot("a", 10, { archivedAt: "2026-12-08T00:00:00Z" }) });
@@ -105,11 +108,25 @@ describe("StatusPublisher", () => {
     const publisher = new StatusPublisher(sink, () => {});
     const { paseo, emit } = fakePaseo();
     publisher.equip("a");
-    await publisher.start(paseo);
+    await feed(publisher).start(paseo);
     emit({ kind: "upsert", agent: snapshot("a", 10) });
     await publisher.stop();
     emit({ kind: "upsert", agent: snapshot("a", 30) });
     await settle();
     expect(calls).toEqual(["write a equipped", "write a 10", "clear"]);
+  });
+});
+
+describe("AgentFeed", () => {
+  it("replays known agents, forwards updates once started, and stops forwarding on stop", async () => {
+    const { paseo, emit } = fakePaseo([snapshot("a", 10)]);
+    const seen: string[] = [];
+    const subject = new AgentFeed([(update) => seen.push(update.kind)]);
+    await subject.start(paseo);
+    await subject.start(paseo);
+    emit({ kind: "remove", agentId: "a" });
+    subject.stop();
+    emit({ kind: "remove", agentId: "a" });
+    expect(seen).toEqual(["upsert", "remove"]);
   });
 });

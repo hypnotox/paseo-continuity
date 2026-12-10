@@ -1,5 +1,5 @@
 import type { AgentStatus } from "../shared/status.ts";
-import type { PaseoAgentUpdate, PaseoApi } from "./paseo-types.ts";
+import type { PaseoAgentUpdate } from "./paseo-types.ts";
 
 /** Where statuses go; `StatusStore` writes files, tests record calls. */
 export interface StatusSink {
@@ -22,8 +22,6 @@ export class StatusPublisher {
   readonly #equipped = new Set<string>();
   readonly #published = new Map<string, string>();
   readonly #chains = new Map<string, Promise<void>>();
-  #release: (() => void) | undefined;
-  #started = false;
   #stopped = false;
 
   constructor(sink: StatusSink, report: (error: unknown) => void) {
@@ -42,29 +40,15 @@ export class StatusPublisher {
     this.#enqueue(agentId, () => this.#sink.write({ agentId, usage: undefined }));
   }
 
-  /** Subscribes to agent updates once; later calls do nothing. */
-  async start(paseo: PaseoApi): Promise<void> {
-    if (this.#started) return;
-    this.#started = true;
-    // Updates reach a client only while it holds an agent-list subscription.
-    const { subscription, entries } = await paseo.agents.list({ subscribe: {} });
-    const unsubscribe = paseo.agents.subscribe((update) => this.#apply(update));
-    this.#release = () => {
-      unsubscribe();
-      void subscription.release();
-    };
-    for (const { agent } of entries) this.#apply({ kind: "upsert", agent });
-  }
-
   /** Stops publishing and removes every status once pending writes have settled. */
   async stop(): Promise<void> {
     this.#stopped = true;
-    this.#release?.();
     await Promise.allSettled(this.#chains.values());
     await this.#sink.clear();
   }
 
-  #apply(update: PaseoAgentUpdate): void {
+  /** Follows one agent update from the agent feed. */
+  apply(update: PaseoAgentUpdate): void {
     if (update.kind === "remove") {
       this.#forget(update.agentId);
       return;

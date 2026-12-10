@@ -1,0 +1,236 @@
+import type { PluginHookAgent } from "@getpaseo/plugin/server";
+import { type ActivityCounts, countsFileName, NO_ACTIVITY } from "../shared/activity.ts";
+import {
+  type SessionStats,
+  STATS_KEY,
+  type StatsView,
+  statsMetadata,
+  statsOf,
+  successorStats,
+  viewOf,
+  withInput,
+  withInputTotals,
+} from "../shared/session-stats.ts";
+import type { CountsSource } from "./counts-store.ts";
+import type { JsonValue, PaseoAgent, PaseoAgentUpdate, PaseoApi } from "./paseo-types.ts";
+import { inputTime } from "./turn-input.ts";
+
+/** Public metadata key on a handoff successor naming its immediate predecessor's Paseo agent ID. */
+export const PREDECESSOR_KEY = "paseo-continuity.predecessor";
+
+type ViewListener = (view: StatsView) => void;
+
+interface Tracked {
+  /** The counts file, unknown until Paseo reports an OpenCode agent's session. */
+  fileName: string | undefined;
+  stats: SessionStats;
+}
+
+type AgentFacts = Pick<PaseoAgent, "id" | "provider" | "metadata"> & {
+  readonly persistence?: PaseoAgent["persistence"];
+};
+
+/**
+ * OpenCode serves every agent from one server, so its counts are named by
+ * the session; every other integration knows its Paseo agent ID.
+ */
+function countsFileOf(agent: AgentFacts): string | undefined {
+  if (agent.provider !== "opencode") return countsFileName({ kind: "agent", agentId: agent.id });
+  const sessionId = agent.persistence?.sessionId;
+  return sessionId === undefined ? undefined : countsFileName({ kind: "opencode", sessionId });
+}
+
+function predecessorOf(metadata: Readonly<Record<string, JsonValue>> | null | undefined) {
+  const value = metadata?.[PREDECESSOR_KEY];
+  return typeof value === "string" ? value : undefined;
+}
+
+function trackedOf(agent: AgentFacts): { tracked: Tracked; unsaved: boolean } {
+  const saved = agent.metadata?.[STATS_KEY];
+  const stats = statsOf(agent.id, predecessorOf(agent.metadata), saved);
+  // A successor adopting its predecessor's stats, or a fork dropping copied ones.
+  const unsaved =
+    saved !== undefined && JSON.stringify(statsMetadata(stats)) !== JSON.stringify(saved);
+  return { tracked: { fileName: countsFileOf(agent), stats }, unsaved };
+}
+
+/**
+ * Keeps each agent's turn counter: its session stats in agent metadata, its
+ * counts from the sensing integrations' files, and the views subscribers
+ * see. Work for one agent runs in order, so an input mark and a counts
+ * change cannot interleave.
+ */
+export class SessionStatsTracker {
+  readonly #counts: CountsSource;
+  readonly #report: (error: unknown) => void;
+  readonly #agents = new Map<string, Tracked>();
+  /** Each agent's subscribers, with the view each was last sent as JSON. */
+  readonly #listeners = new Map<string, Map<ViewListener, string | undefined>>();
+  readonly #chains = new Map<string, Promise<void>>();
+  #paseo: PaseoApi | undefined;
+  #unwatch: (() => void) | undefined;
+
+  constructor(counts: CountsSource, report: (error: unknown) => void) {
+    this.#counts = counts;
+    this.#report = report;
+  }
+
+  /** Starts watching the counts once the plugin holds the Paseo API; later calls do nothing. */
+  start(paseo: PaseoApi): void {
+    if (this.#paseo !== undefined) return;
+    this.#paseo = paseo;
+    this.#unwatch = this.#counts.watch((fileName) => this.#countsChanged(fileName), this.#report);
+  }
+
+  stop(): void {
+    this.#unwatch?.();
+    this.#unwatch = undefined;
+    this.#listeners.clear();
+  }
+
+  /** Follows one agent update from the agent feed. */
+  apply(update: PaseoAgentUpdate): void {
+    if (update.kind === "remove") {
+      this.#forget(update.agentId);
+      return;
+    }
+    const { agent } = update;
+    if (agent.archivedAt) {
+      this.#forget(agent.id);
+      return;
+    }
+    const known = this.#agents.get(agent.id);
+    if (known !== undefined) {
+      const fileName = countsFileOf(agent);
+      if (fileName === known.fileName) return;
+      known.fileName = fileName;
+      this.#refresh(agent.id);
+      return;
+    }
+    const { tracked, unsaved } = trackedOf(agent);
+    this.#agents.set(agent.id, tracked);
+    this.#enqueue(agent.id, async () => {
+      if (unsaved) await this.#save(agent.id, tracked.stats);
+      await this.#show(agent.id);
+    });
+  }
+
+  /**
+   * Marks the input that started a turn, if any: a person's message or the
+   * parent's prompt. What came before it no longer counts since the input.
+   */
+  async turnStarted(agent: PluginHookAgent, turnId: string | null, paseo: PaseoApi): Promise<void> {
+    this.start(paseo);
+    if (turnId === null) return;
+    const { entries } = await paseo.agents.ref(agent.id).timeline.refetch({
+      direction: "tail",
+      limit: 1,
+      wholeTurns: true,
+    });
+    const at = inputTime(entries, turnId, agent.parentAgentId);
+    if (at === undefined) return;
+    await this.#run(agent.id, async () => {
+      const tracked = this.#track(agent);
+      await this.#save(agent.id, withInput(tracked.stats, at));
+      await this.#show(agent.id);
+    });
+  }
+
+  /** The metadata a handoff successor is created with, so its session continues this one. */
+  async successorMetadata(agent: PluginHookAgent): Promise<Record<string, JsonValue>> {
+    const tracked = this.#track(agent);
+    const view = viewOf(tracked.stats, await this.#read(tracked));
+    return { [STATS_KEY]: statsMetadata(successorStats(agent.id, view)) as JsonValue };
+  }
+
+  /** Sends the agent's view now and on every change, until the returned cleanup runs. */
+  subscribe(agentId: string, listener: ViewListener): () => void {
+    const listeners = this.#listeners.get(agentId) ?? new Map();
+    listeners.set(listener, undefined);
+    this.#listeners.set(agentId, listeners);
+    this.#refresh(agentId);
+    return () => {
+      listeners.delete(listener);
+      if (listeners.size === 0) this.#listeners.delete(agentId);
+    };
+  }
+
+  /** The tracked entry, made from the hook's payload when the feed has not reported the agent yet. */
+  #track(agent: PluginHookAgent): Tracked {
+    const known = this.#agents.get(agent.id);
+    if (known !== undefined) return known;
+    const { tracked } = trackedOf(agent);
+    this.#agents.set(agent.id, tracked);
+    return tracked;
+  }
+
+  #countsChanged(fileName: string): void {
+    for (const [agentId, tracked] of this.#agents) {
+      if (tracked.fileName === fileName) this.#refresh(agentId);
+    }
+  }
+
+  #refresh(agentId: string): void {
+    this.#enqueue(agentId, () => this.#show(agentId));
+  }
+
+  /** Sends the agent's view to each subscriber that has not seen it yet. */
+  async #show(agentId: string): Promise<void> {
+    const listeners = this.#listeners.get(agentId);
+    if (listeners === undefined) return;
+    const view = await this.#view(agentId);
+    const shown = JSON.stringify(view);
+    for (const [listener, seen] of listeners) {
+      if (seen === shown) continue;
+      listeners.set(listener, shown);
+      listener(view);
+    }
+  }
+
+  /** The agent's view; fills in the input mark's totals while the counts can still place it. */
+  async #view(agentId: string): Promise<StatsView> {
+    const tracked = this.#agents.get(agentId);
+    if (tracked === undefined) {
+      return viewOf(statsOf(agentId, undefined, undefined), NO_ACTIVITY);
+    }
+    const counts = await this.#read(tracked);
+    const stats = withInputTotals(tracked.stats, counts);
+    if (stats !== tracked.stats) await this.#save(agentId, stats);
+    return viewOf(stats, counts);
+  }
+
+  #read(tracked: Tracked): Promise<ActivityCounts> {
+    const { fileName } = tracked;
+    return fileName === undefined ? Promise.resolve(NO_ACTIVITY) : this.#counts.read(fileName);
+  }
+
+  async #save(agentId: string, stats: SessionStats): Promise<void> {
+    const tracked = this.#agents.get(agentId);
+    if (tracked !== undefined) tracked.stats = stats;
+    const metadata = { [STATS_KEY]: statsMetadata(stats) as JsonValue };
+    await this.#paseo?.agents.ref(agentId).setMetadata(metadata);
+  }
+
+  /** Drops an archived or removed agent and its counts: nothing reads them again. */
+  #forget(agentId: string): void {
+    const tracked = this.#agents.get(agentId);
+    this.#agents.delete(agentId);
+    const fileName = tracked?.fileName;
+    if (fileName !== undefined) this.#enqueue(agentId, () => this.#counts.remove(fileName));
+  }
+
+  #run(agentId: string, task: () => Promise<void>): Promise<void> {
+    const previous = this.#chains.get(agentId) ?? Promise.resolve();
+    const next = previous.then(task);
+    const settled = next.catch(() => {});
+    this.#chains.set(agentId, settled);
+    void settled.then(() => {
+      if (this.#chains.get(agentId) === settled) this.#chains.delete(agentId);
+    });
+    return next;
+  }
+
+  #enqueue(agentId: string, task: () => Promise<void>): void {
+    this.#run(agentId, task).catch(this.#report);
+  }
+}
