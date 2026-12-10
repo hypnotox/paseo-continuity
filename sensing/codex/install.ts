@@ -1,5 +1,5 @@
 // Installs, updates, or removes the Codex sensing hook and its trust entry.
-// Usage: node codex-install.mjs [--yes] [--remove]
+// Usage: npx -p github:hypnotox/paseo-continuity paseo-continuity-codex [--yes] [--remove]
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";

@@ -107,14 +107,13 @@ This adds the plugin to your global OpenCode configuration, where Paseo's OpenCo
 Codex ties plugin-hook trust to a hash of the entire plugin directory, which would require re-review after every update. Sensing therefore installs as a user-level hook whose trust covers only its definition:
 
 ```bash
-git clone https://github.com/hypnotox/paseo-continuity.git /path/to/paseo-continuity
-node /path/to/paseo-continuity/dist/codex-install.mjs
+npx -p github:hypnotox/paseo-continuity paseo-continuity-codex
 ```
 
-The installer previews every change and asks before writing (`--yes` skips confirmation). It copies the hook to `$CODEX_HOME/hooks/paseo-continuity.mjs` (`~/.codex` by default), appends one `PostToolUse` and one `Stop` entry to `hooks.json`, and records trust through `codex app-server`.
+The installer previews every change and asks before writing (`--yes` skips confirmation). It copies the hook to `$CODEX_HOME/hooks/paseo-continuity.mjs` (`~/.codex` by default), appends one `PostToolUse` and one `Stop` entry to `hooks.json`, and records trust through `codex app-server`. No clone is needed: the installed hook does not depend on npm's cache.
 
-- **Update:** `git pull` and re-run `codex-install.mjs`; trust stays intact. Installs from before the turn counter have no `Stop` entry; re-running adds and trusts it.
-- **Remove:** `node /path/to/paseo-continuity/dist/codex-install.mjs --remove`.
+- **Update:** Run the same command again; it fetches the latest commit and keeps trust intact. Installs from before the turn counter have no `Stop` entry; re-running adds and trusts it.
+- **Remove:** `npx -p github:hypnotox/paseo-continuity paseo-continuity-codex --remove`.
 
 **Specifics**
 
