@@ -242,6 +242,7 @@ describe("SessionStatsTracker", () => {
     const files = fakeCounts({ "a.json": counts([Date.parse(T) - 10, Date.parse(T) + 10]) });
     const tracker = new SessionStatsTracker(files.source, (error) => expect.fail(String(error)));
     const { paseo, metadata } = fakePaseo([entry("t1", T, user("m1"))]);
+    tracker.start(paseo);
     tracker.apply(upsert({ id: "a" }));
     const views: StatsView[] = [];
     tracker.subscribe("a", (view) => views.push(view));
@@ -255,6 +256,41 @@ describe("SessionStatsTracker", () => {
       owner: "a",
       input: { at: Date.parse(T), steps: 1, compactions: 0 },
     });
+  });
+
+  it("keeps counting since input past the kept times while nobody watches", async () => {
+    const at = Date.parse(T);
+    const before = [at - 20, at - 10];
+    const files = fakeCounts({ "a.json": counts(before) });
+    const tracker = new SessionStatsTracker(files.source, (error) => expect.fail(String(error)));
+    const { paseo } = fakePaseo([entry("t1", T, user("m1"))]);
+    tracker.start(paseo);
+    tracker.apply(upsert({ id: "a" }));
+    await tracker.turnStarted(hookAgent("a"), "t1", paseo);
+    const after = Array.from({ length: 100 }, (_, index) => at + 1 + index);
+    files.write("a.json", counts(after.slice(-64), [], before.length + after.length - 64));
+    await settle();
+    const views: StatsView[] = [];
+    tracker.subscribe("a", (view) => views.push(view));
+    await settle();
+    expect(views.at(-1)?.sinceInput.steps).toBe(100);
+    const carried = await tracker.successorMetadata(hookAgent("a"));
+    expect(carried[STATS_KEY]).toMatchObject({ carriedSinceInput: { steps: 100, handoffs: 1 } });
+  });
+
+  it("keeps the later input mark when turn hooks finish out of order", async () => {
+    const later = "2026-12-10T10:00:05.000Z";
+    const files = fakeCounts();
+    const tracker = new SessionStatsTracker(files.source, (error) => expect.fail(String(error)));
+    const { paseo, metadata } = fakePaseo([
+      entry("t1", T, user("m1")),
+      entry("t2", later, user("m2")),
+    ]);
+    tracker.start(paseo);
+    tracker.apply(upsert({ id: "a" }));
+    await tracker.turnStarted(hookAgent("a"), "t2", paseo);
+    await tracker.turnStarted(hookAgent("a"), "t1", paseo);
+    expect(metadata.get("a")?.[STATS_KEY]).toMatchObject({ input: { at: Date.parse(later) } });
   });
 
   it("names OpenCode counts by session once Paseo reports it", async () => {

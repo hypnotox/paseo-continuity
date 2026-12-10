@@ -100,6 +100,6 @@ export function countsFileName(key: CountsKey): string | undefined {
 /**
  * The counts directory relative to the user's home directory, beside the
  * status directory. Unlike statuses, counts outlive the plugin process: the
- * plugin removes an agent's counts only when the agent is archived or closed.
+ * plugin removes an agent's counts only when the agent is archived or removed.
  */
 export const COUNTS_DIRECTORY = [".cache", "paseo-continuity", "counts"] as const;

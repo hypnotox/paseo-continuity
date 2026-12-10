@@ -3,6 +3,9 @@ import type { JsonValue, PaseoAgentHandle, PaseoAgentQueueItem } from "./paseo-t
 /** The metadata key under which the plugin records an agent's pending action. */
 const PENDING_KEY = "paseo-continuity";
 
+/** Public metadata key on a handoff successor naming its immediate predecessor's Paseo agent ID. */
+export const PREDECESSOR_KEY = "paseo-continuity.predecessor";
+
 /** Every message the plugin queues carries an ID with this prefix. */
 export const OWN_MESSAGE_PREFIX = "paseo-continuity-";
 

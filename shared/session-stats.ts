@@ -47,8 +47,13 @@ export function freshStats(owner: string): SessionStats {
   return { owner, carriedSession: NO_COUNTS, carriedSinceInput: NO_COUNTS, input: undefined };
 }
 
-/** Stats after an input at `at`: what came before it no longer counts since the input. */
+/**
+ * Stats after an input at `at`: what came before it no longer counts since
+ * the input. An input no later than the current mark changes nothing, since
+ * turn hooks can finish out of order.
+ */
 export function withInput(stats: SessionStats, at: number): SessionStats {
+  if (stats.input !== undefined && at <= stats.input.at) return stats;
   return {
     ...stats,
     carriedSinceInput: NO_COUNTS,

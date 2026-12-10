@@ -502,8 +502,9 @@ async function main() {
   if (typeof input.agent_id === "string") return;
   const { session_id: sessionId, transcript_path: transcriptPath, cwd } = input;
   if (typeof sessionId !== "string" || typeof transcriptPath !== "string") return;
-  const records = await readJsonLinesTail(transcriptPath, warn);
   const countsKey = agentCountsKey(process.env);
+  if (event === "Stop" && countsKey === void 0) return;
+  const records = await readJsonLinesTail(transcriptPath, warn);
   if (countsKey !== void 0) await recordActivity(countsKey, readClaudeActivity(records), warn);
   if (event === "Stop") return;
   const projectDir = process.env.CLAUDE_PROJECT_DIR || (typeof cwd === "string" ? cwd : void 0);

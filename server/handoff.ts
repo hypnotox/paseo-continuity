@@ -16,8 +16,7 @@ import {
 import type { AgentWork } from "./agent-work.ts";
 import { type CreationSettings, readCreation } from "./creation.ts";
 import type { JsonValue, PaseoAgent, PaseoAgentHandle, PaseoApi } from "./paseo-types.ts";
-import { isOwnMessage, OWN_MESSAGE_PREFIX, pendingMetadata } from "./pending.ts";
-import { PREDECESSOR_KEY } from "./session-stats.ts";
+import { isOwnMessage, OWN_MESSAGE_PREFIX, PREDECESSOR_KEY, pendingMetadata } from "./pending.ts";
 import {
   beginTurnAction,
   clearTurnAction,

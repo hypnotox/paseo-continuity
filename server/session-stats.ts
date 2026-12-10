@@ -13,10 +13,8 @@ import {
 } from "../shared/session-stats.ts";
 import type { CountsSource } from "./counts-store.ts";
 import type { JsonValue, PaseoAgent, PaseoAgentUpdate, PaseoApi } from "./paseo-types.ts";
+import { PREDECESSOR_KEY } from "./pending.ts";
 import { inputTime } from "./turn-input.ts";
-
-/** Public metadata key on a handoff successor naming its immediate predecessor's Paseo agent ID. */
-export const PREDECESSOR_KEY = "paseo-continuity.predecessor";
 
 type ViewListener = (view: StatsView) => void;
 
@@ -111,7 +109,7 @@ export class SessionStatsTracker {
     this.#agents.set(agent.id, tracked);
     this.#enqueue(agent.id, async () => {
       if (unsaved) await this.#save(agent.id, tracked.stats);
-      await this.#show(agent.id);
+      await this.#update(agent.id);
     });
   }
 
@@ -120,27 +118,32 @@ export class SessionStatsTracker {
    * parent's prompt. What came before it no longer counts since the input.
    */
   async turnStarted(agent: PluginHookAgent, turnId: string | null, paseo: PaseoApi): Promise<void> {
-    this.start(paseo);
     if (turnId === null) return;
+    // Two turns, so a turn that already ended is still in the tail when the next one started meanwhile.
     const { entries } = await paseo.agents.ref(agent.id).timeline.refetch({
       direction: "tail",
-      limit: 1,
+      limit: 2,
       wholeTurns: true,
     });
     const at = inputTime(entries, turnId, agent.parentAgentId);
     if (at === undefined) return;
     await this.#run(agent.id, async () => {
       const tracked = this.#track(agent);
-      await this.#save(agent.id, withInput(tracked.stats, at));
-      await this.#show(agent.id);
+      const stats = withInput(tracked.stats, at);
+      if (stats === tracked.stats) return;
+      await this.#save(agent.id, stats);
+      await this.#update(agent.id);
     });
   }
 
   /** The metadata a handoff successor is created with, so its session continues this one. */
-  async successorMetadata(agent: PluginHookAgent): Promise<Record<string, JsonValue>> {
-    const tracked = this.#track(agent);
-    const view = viewOf(tracked.stats, await this.#read(tracked));
-    return { [STATS_KEY]: statsMetadata(successorStats(agent.id, view)) as JsonValue };
+  successorMetadata(agent: PluginHookAgent): Promise<Record<string, JsonValue>> {
+    this.#track(agent);
+    let metadata: Record<string, JsonValue> = {};
+    return this.#run(agent.id, async () => {
+      const view = await this.#update(agent.id);
+      metadata = { [STATS_KEY]: statsMetadata(successorStats(agent.id, view)) as JsonValue };
+    }).then(() => metadata);
   }
 
   /** Sends the agent's view now and on every change, until the returned cleanup runs. */
@@ -171,23 +174,30 @@ export class SessionStatsTracker {
   }
 
   #refresh(agentId: string): void {
-    this.#enqueue(agentId, () => this.#show(agentId));
+    this.#enqueue(agentId, async () => {
+      await this.#update(agentId);
+    });
   }
 
-  /** Sends the agent's view to each subscriber that has not seen it yet. */
-  async #show(agentId: string): Promise<void> {
-    const listeners = this.#listeners.get(agentId);
-    if (listeners === undefined) return;
+  /**
+   * Brings the agent's stats up to date with its counts and sends the view to
+   * each subscriber that has not seen it yet. The input mark's totals are
+   * filled in while the counts can still place it, whether or not anyone
+   * watches, so the counter stays exact once they no longer can.
+   */
+  async #update(agentId: string): Promise<StatsView> {
     const view = await this.#view(agentId);
+    const listeners = this.#listeners.get(agentId);
+    if (listeners === undefined) return view;
     const shown = JSON.stringify(view);
     for (const [listener, seen] of listeners) {
       if (seen === shown) continue;
       listeners.set(listener, shown);
       listener(view);
     }
+    return view;
   }
 
-  /** The agent's view; fills in the input mark's totals while the counts can still place it. */
   async #view(agentId: string): Promise<StatsView> {
     const tracked = this.#agents.get(agentId);
     if (tracked === undefined) {

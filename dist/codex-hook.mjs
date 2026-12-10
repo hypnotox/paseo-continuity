@@ -548,8 +548,9 @@ async function main() {
   if (typeof input.agent_id === "string") return;
   const { session_id: sessionId, transcript_path: transcriptPath } = input;
   if (typeof sessionId !== "string" || typeof transcriptPath !== "string") return;
-  const records = await readJsonLinesTail(transcriptPath, warn);
   const countsKey = agentCountsKey(process.env);
+  if (event === "Stop" && countsKey === void 0) return;
+  const records = await readJsonLinesTail(transcriptPath, warn);
   if (countsKey !== void 0) await recordActivity(countsKey, readCodexActivity(records), warn);
   if (event === "Stop") return;
   const configs = await readCodexConfigs(process.env);

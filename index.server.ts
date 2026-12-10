@@ -72,7 +72,8 @@ export default function contribute(server: PluginServerContext) {
     const release = stats.subscribe(agentId, (view) => {
       push(view).catch(report);
     });
-    signal.addEventListener("abort", release, { once: true });
+    if (signal.aborted) release();
+    else signal.addEventListener("abort", release, { once: true });
   });
 
   server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {

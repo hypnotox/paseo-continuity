@@ -20,10 +20,11 @@ async function main(): Promise<void> {
   if (typeof input.agent_id === "string") return;
   const { session_id: sessionId, transcript_path: transcriptPath } = input;
   if (typeof sessionId !== "string" || typeof transcriptPath !== "string") return;
-  const records = await readJsonLinesTail(transcriptPath, warn);
   const countsKey = agentCountsKey(process.env);
-  if (countsKey !== undefined) await recordActivity(countsKey, readCodexActivity(records), warn);
   // Stop only counts the turn's last response, which no tool hook sees.
+  if (event === "Stop" && countsKey === undefined) return;
+  const records = await readJsonLinesTail(transcriptPath, warn);
+  if (countsKey !== undefined) await recordActivity(countsKey, readCodexActivity(records), warn);
   if (event === "Stop") return;
   const configs = await readCodexConfigs(process.env);
   const rollout = readCodexRollout(records);
