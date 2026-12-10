@@ -46,3 +46,20 @@ export function readOpenCodeMessages(messages: readonly unknown[]): TranscriptRe
   }
   return { usage, compactedAt };
 }
+
+/**
+ * The start times of the completed compactions in a session's stored
+ * messages. Each compaction replaces the messages before it, so a session
+ * shows at most its latest one.
+ */
+export function readOpenCodeCompactions(messages: readonly unknown[]): number[] {
+  const times: number[] = [];
+  for (const message of messages) {
+    if (!isRecord(message) || message.type !== "compaction" || message.status !== "completed") {
+      continue;
+    }
+    const at = timeOf(message, "created");
+    if (at !== undefined) times.push(at);
+  }
+  return times;
+}

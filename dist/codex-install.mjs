@@ -136,9 +136,10 @@ function sensingHandler(command) {
 function hookCommand(scriptPath) {
   return `node '${scriptPath.replaceAll("'", "'\\''")}'`;
 }
-function postToolUseGroups(document) {
+var SENSING_EVENTS = ["PostToolUse", "Stop"];
+function eventGroups(document, event) {
   const hooks = isRecord(document.hooks) ? document.hooks : {};
-  const groups = hooks.PostToolUse;
+  const groups = hooks[event];
   return Array.isArray(groups) ? groups : [];
 }
 function handlersOf(group) {
@@ -147,29 +148,29 @@ function handlersOf(group) {
 function runsScript(hook, scriptPath) {
   return isRecord(hook) && typeof hook.command === "string" && hook.command.includes(scriptPath);
 }
-function findSensingHooks(document, scriptPath) {
+function findSensingHooks(document, scriptPath, event) {
   const positions = [];
-  for (const [group, entry] of postToolUseGroups(document).entries()) {
+  for (const [group, entry] of eventGroups(document, event).entries()) {
     for (const [handler, hook] of handlersOf(entry).entries()) {
       if (runsScript(hook, scriptPath)) positions.push({ group, handler });
     }
   }
   return positions;
 }
-function withGroups(document, groups) {
+function withGroups(document, event, groups) {
   const hooks = isRecord(document.hooks) ? { ...document.hooks } : {};
-  if (groups.length > 0) hooks.PostToolUse = groups;
-  else delete hooks.PostToolUse;
+  if (groups.length > 0) hooks[event] = groups;
+  else delete hooks[event];
   return { ...document, hooks };
 }
-function withSensingHook(document, scriptPath, command) {
+function withSensingHook(document, scriptPath, command, event) {
   const handler = sensingHandler(command);
-  const groups = postToolUseGroups(document);
-  const [existing] = findSensingHooks(document, scriptPath);
+  const groups = eventGroups(document, event);
+  const [existing] = findSensingHooks(document, scriptPath, event);
   if (existing === void 0) {
     const position = { group: groups.length, handler: 0 };
     return {
-      document: withGroups(document, [...groups, { hooks: [handler] }]),
+      document: withGroups(document, event, [...groups, { hooks: [handler] }]),
       position,
       changed: true
     };
@@ -181,15 +182,17 @@ function withSensingHook(document, scriptPath, command) {
   const updated = groups.map(
     (entry, index) => index === existing.group ? { ...group, hooks: handlers } : entry
   );
-  return { document: withGroups(document, updated), position: existing, changed };
+  return { document: withGroups(document, event, updated), position: existing, changed };
 }
 function withoutSensingHooks(document, scriptPath) {
-  const groups = postToolUseGroups(document).flatMap((entry) => {
-    const kept = handlersOf(entry).filter((hook) => !runsScript(hook, scriptPath));
-    if (kept.length === handlersOf(entry).length) return [entry];
-    return kept.length === 0 ? [] : [{ ...entry, hooks: kept }];
-  });
-  return withGroups(document, groups);
+  return SENSING_EVENTS.reduce((current, event) => {
+    const groups = eventGroups(current, event).flatMap((entry) => {
+      const kept = handlersOf(entry).filter((hook) => !runsScript(hook, scriptPath));
+      if (kept.length === handlersOf(entry).length) return [entry];
+      return kept.length === 0 ? [] : [{ ...entry, hooks: kept }];
+    });
+    return withGroups(current, event, groups);
+  }, document);
 }
 
 // sensing/codex/install.ts
@@ -237,14 +240,21 @@ async function install(home, assumeYes) {
   const hooksFile = path2.join(home, "hooks.json");
   const script = installedHook(home);
   const command = hookCommand(script);
-  const installation = withSensingHook(await readHooksFile(hooksFile), script, command);
+  let document = await readHooksFile(hooksFile);
+  const changedEvents = [];
+  for (const event of SENSING_EVENTS) {
+    const installation = withSensingHook(document, script, command, event);
+    document = installation.document;
+    if (installation.changed) changedEvents.push(event);
+  }
+  const events = SENSING_EVENTS.join(" and ");
   console.log(
     [
       "This will:",
       `- copy the sensing hook to ${script}`,
-      installation.changed ? `- add a PostToolUse hook running \`${command}\` to ${hooksFile}` : `- keep its PostToolUse hook in ${hooksFile}`,
-      `- record your trust in that hook in ${path2.join(home, "config.toml")} through Codex`,
-      "The hook reads Codex's session rollout and config.toml and inserts one line when context pressure changes."
+      changedEvents.length > 0 ? `- add or update ${changedEvents.join(" and ")} hooks running \`${command}\` in ${hooksFile}` : `- keep its ${events} hooks in ${hooksFile}`,
+      `- record your trust in those hooks in ${path2.join(home, "config.toml")} through Codex`,
+      "The hook reads Codex's session rollout and config.toml, inserts one line when context pressure changes, and under Paseo counts model steps and compactions for the Paseo plugin."
     ].join("\n")
   );
   if (!await confirm("Proceed?", assumeYes)) {
@@ -252,20 +262,22 @@ async function install(home, assumeYes) {
     return;
   }
   await writeAtomically(script, await readFile(BUNDLED_HOOK, "utf8"));
-  if (installation.changed) {
-    await writeAtomically(hooksFile, `${JSON.stringify(installation.document, null, 2)}
+  if (changedEvents.length > 0) {
+    await writeAtomically(hooksFile, `${JSON.stringify(document, null, 2)}
 `);
   }
   await withAppServer(async (server) => {
-    const hook = (await server.userHooks(process.cwd())).find(
+    const hooks = (await server.userHooks(process.cwd())).filter(
       (listed) => listed.command === command
     );
-    if (hook === void 0) {
+    if (hooks.length < SENSING_EVENTS.length) {
       throw new Error(
-        `the hook script and ${hooksFile} are written, but Codex does not list the hook, so it is not trusted; check ${hooksFile} and run this command again`
+        `the hook script and ${hooksFile} are written, but Codex does not list all ${events} hooks, so they are not trusted; check ${hooksFile} and run this command again`
       );
     }
-    if (hook.trustStatus !== "trusted") await server.trust(hook);
+    for (const hook of hooks) {
+      if (hook.trustStatus !== "trusted") await server.trust(hook);
+    }
   });
   console.log("Installed. New Codex sessions run the hook.");
 }
@@ -273,11 +285,14 @@ async function remove(home, assumeYes) {
   const hooksFile = path2.join(home, "hooks.json");
   const script = installedHook(home);
   const document = await readHooksFile(hooksFile);
-  const count = findSensingHooks(document, script).length;
+  const count = SENSING_EVENTS.reduce(
+    (total, event) => total + findSensingHooks(document, script, event).length,
+    0
+  );
   console.log(
     [
       "This will:",
-      `- remove ${count} PostToolUse hook(s) running ${script} from ${hooksFile}`,
+      `- remove ${count} hook(s) running ${script} from ${hooksFile}`,
       `- remove their trust entries from ${path2.join(home, "config.toml")} through Codex`,
       `- delete ${script}`
     ].join("\n")

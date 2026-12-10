@@ -204,7 +204,12 @@ const call = (tools: Record<string, unknown> = {}) => ({
 
 describe("OpenCodeSensing", () => {
   const sensing = (host: OpenCodeHost) =>
-    new OpenCodeSensing({ host, thresholds: LOW, readConfigs: async () => [] });
+    new OpenCodeSensing({
+      host,
+      record: async () => {},
+      thresholds: LOW,
+      readConfigs: async () => [],
+    });
 
   it("announces a level change once, in the call and the instruction entry", async () => {
     const host = fakeHost();
@@ -259,6 +264,7 @@ describe("OpenCodeSensing", () => {
     host.messages = [step(10, 100_000)];
     const subject = new OpenCodeSensing({
       host,
+      record: async () => {},
       thresholds: DEFAULT_THRESHOLDS,
       readConfigs: async () => [{ compaction: { buffer: "50%" } }],
     });
@@ -270,6 +276,30 @@ describe("OpenCodeSensing", () => {
     const host = fakeHost();
     host.messages = [{ type: "compaction", status: "completed", time: { created: 30 } }];
     expect(await sensing(host).beforeModelCall(call())).toBeUndefined();
+  });
+
+  it("records each model call of a Paseo session as a step, with its compactions", async () => {
+    const host = fakeHost();
+    const recorded: unknown[] = [];
+    const subject = new OpenCodeSensing({
+      host,
+      record: async (key, observed) => {
+        recorded.push({ key, observed });
+      },
+      thresholds: LOW,
+      readConfigs: async () => [],
+    });
+    host.messages = [{ type: "compaction", status: "completed", time: { created: 30 } }];
+    await subject.beforeModelCall(call({ paseo_compact_session: {} }));
+    expect(recorded).toEqual([
+      {
+        key: { kind: "opencode", sessionId: "ses_1" },
+        observed: { steps: [expect.any(Number)], compactions: [30] },
+      },
+    ]);
+    // Without Paseo's tools nobody reads the counts.
+    await subject.beforeModelCall(call());
+    expect(recorded).toHaveLength(1);
   });
 
   it("leaves subagent sessions alone", async () => {
@@ -284,6 +314,7 @@ describe("OpenCodeSensing", () => {
     host.messages = [step(10, 300_000)];
     const subject = new OpenCodeSensing({
       host,
+      record: async () => {},
       thresholds: DEFAULT_THRESHOLDS,
       readConfigs: async () => [],
     });

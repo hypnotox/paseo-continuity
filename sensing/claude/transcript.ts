@@ -1,3 +1,4 @@
+import type { Observed } from "../activity.ts";
 import { isRecord } from "../json.ts";
 import type { TranscriptReading } from "../sense.ts";
 import { countOf } from "../tokens.ts";
@@ -38,4 +39,29 @@ export function readClaudeTranscript(records: readonly unknown[]): ClaudeTranscr
     if (typeof responseModel === "string") model = responseModel;
   }
   return { usage, compactedAt, model };
+}
+
+/**
+ * The model steps and compactions in Claude Code transcript records. A step
+ * is one main-chain response, written as one record per content block that
+ * shares the response's message ID; it counts at its first record. Synthetic
+ * responses, such as for interruptions, are not model steps.
+ */
+export function readClaudeActivity(records: readonly unknown[]): Observed {
+  const responses = new Map<string, number>();
+  const compactions: number[] = [];
+  for (const [index, record] of records.entries()) {
+    if (!isRecord(record) || record.isSidechain === true) continue;
+    const at = typeof record.timestamp === "string" ? Date.parse(record.timestamp) : Number.NaN;
+    if (Number.isNaN(at)) continue;
+    if (record.type === "system" && record.subtype === "compact_boundary") {
+      compactions.push(at);
+      continue;
+    }
+    if (record.type !== "assistant" || !isRecord(record.message)) continue;
+    if (record.message.model === "<synthetic>") continue;
+    const id = typeof record.message.id === "string" ? record.message.id : `record-${index}`;
+    if (!responses.has(id)) responses.set(id, at);
+  }
+  return { steps: [...responses.values()], compactions };
 }

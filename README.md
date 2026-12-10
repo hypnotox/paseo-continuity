@@ -54,7 +54,7 @@ For one session from a local checkout: `claude --plugin-dir /path/to/paseo-conti
 
 **Specifics**
 
-- **Injection:** `PostToolUse` (`additionalContext`), skipping subagent tool calls.
+- **Injection:** `PostToolUse` (`additionalContext`), skipping subagent tool calls. A `Stop` hook only counts the turn's last model step for the Paseo plugin.
 - **Context limit:** Follows `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, `autoCompactWindow` / `modelSettings`, `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, and auto-compact disable flags; defaults to ~367k on 1M models (`400k − 33k`).
 - **Outside Paseo:** The context window is unknown unless `CLAUDE_CODE_MAX_CONTEXT_TOKENS` is set, so models with windows smaller than 400k may auto-compact before a notice fires.
 
@@ -111,14 +111,14 @@ git clone https://github.com/hypnotox/paseo-continuity.git /path/to/paseo-contin
 node /path/to/paseo-continuity/dist/codex-install.mjs
 ```
 
-The installer previews every change and asks before writing (`--yes` skips confirmation). It copies the hook to `$CODEX_HOME/hooks/paseo-continuity.mjs` (`~/.codex` by default), appends one `PostToolUse` entry to `hooks.json`, and records trust through `codex app-server`.
+The installer previews every change and asks before writing (`--yes` skips confirmation). It copies the hook to `$CODEX_HOME/hooks/paseo-continuity.mjs` (`~/.codex` by default), appends one `PostToolUse` and one `Stop` entry to `hooks.json`, and records trust through `codex app-server`.
 
-- **Update:** `git pull` and re-run `codex-install.mjs`; trust stays intact.
+- **Update:** `git pull` and re-run `codex-install.mjs`; trust stays intact. Installs from before the turn counter have no `Stop` entry; re-running adds and trusts it.
 - **Remove:** `node /path/to/paseo-continuity/dist/codex-install.mjs --remove`.
 
 **Specifics**
 
-- **Injection:** `PostToolUse` (`additionalContext`), skipping subagent tool calls.
+- **Injection:** `PostToolUse` (`additionalContext`), skipping subagent tool calls. The `Stop` entry only counts the turn's last model step for the Paseo plugin.
 - **Context limit:** Reads root keys (`model_auto_compact_token_limit`, `model_post_turn_compact_threshold_percent`, `model_auto_compact_token_limit_scope`) from `$CODEX_HOME/config.toml` and `/etc/codex/config.toml`; defaults to 90% of the model window (e.g., 244,800 on a 272k model). Does not read project `.codex/config.toml`, `--profile`, `-c`, or Paseo per-thread overrides.
 - **Turn-end compaction:** Because Paseo runs Codex's `/compact` out of band (canceling active turns), the plugin waits until the agent is idle with an empty queue before sending `/compact`, repeats instructions in the continue message, and re-sends any user prompt text canceled in the brief race window.
 

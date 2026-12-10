@@ -28,3 +28,14 @@ export function readAntigravityTranscript(records: readonly unknown[]): Transcri
   }
   return { usage, compactedAt };
 }
+
+/** The times of the compactions, `CHECKPOINT` steps, in Antigravity's transcript records. */
+export function readAntigravityCompactions(records: readonly unknown[]): number[] {
+  const times: number[] = [];
+  for (const record of records) {
+    if (!isRecord(record) || record.type !== "CHECKPOINT") continue;
+    const at = typeof record.created_at === "string" ? Date.parse(record.created_at) : Number.NaN;
+    if (!Number.isNaN(at)) times.push(at);
+  }
+  return times;
+}

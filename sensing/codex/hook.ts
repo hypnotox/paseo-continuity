@@ -1,25 +1,31 @@
-// Codex PostToolUse hook: inserts a pressure line when the level changes.
+// Codex PostToolUse and Stop hook: counts model steps and compactions for the Paseo plugin,
+// and after a tool call inserts a pressure line when the level changes.
+import { agentCountsKey, recordActivity } from "../activity.ts";
 import { readJsonLinesTail } from "../files.ts";
 import { isRecord } from "../json.ts";
 import { runSensing } from "../run.ts";
 import { readStdin } from "../stdin.ts";
 import { codexCompactionPoint } from "./compaction-point.ts";
 import { codexCompactionSettings, readCodexConfigs } from "./config.ts";
-import { readCodexRollout } from "./transcript.ts";
+import { readCodexActivity, readCodexRollout } from "./transcript.ts";
 
 const warn = (message: string) => process.stderr.write(`${message}\n`);
 
 async function main(): Promise<void> {
   const input = await readStdin();
-  if (!isRecord(input) || input.hook_event_name !== "PostToolUse") return;
+  if (!isRecord(input)) return;
+  const event = input.hook_event_name;
+  if (event !== "PostToolUse" && event !== "Stop") return;
   // A subagent's tool call: it reads the subagent's rollout, but the pressure belongs to the main thread.
   if (typeof input.agent_id === "string") return;
   const { session_id: sessionId, transcript_path: transcriptPath } = input;
   if (typeof sessionId !== "string" || typeof transcriptPath !== "string") return;
-  const [configs, records] = await Promise.all([
-    readCodexConfigs(process.env),
-    readJsonLinesTail(transcriptPath, warn),
-  ]);
+  const records = await readJsonLinesTail(transcriptPath, warn);
+  const countsKey = agentCountsKey(process.env);
+  if (countsKey !== undefined) await recordActivity(countsKey, readCodexActivity(records), warn);
+  // Stop only counts the turn's last response, which no tool hook sees.
+  if (event === "Stop") return;
+  const configs = await readCodexConfigs(process.env);
   const rollout = readCodexRollout(records);
   const settings = codexCompactionSettings(configs);
   const notice = await runSensing({

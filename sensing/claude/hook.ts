@@ -1,12 +1,14 @@
-// Claude Code PostToolUse hook: inserts a pressure line when the level changes.
+// Claude Code PostToolUse and Stop hook: counts model steps and compactions for the Paseo plugin,
+// and after a tool call inserts a pressure line when the level changes.
 import { homedir } from "node:os";
 import path from "node:path";
+import { agentCountsKey, recordActivity } from "../activity.ts";
 import { readJson, readJsonLinesTail } from "../files.ts";
 import { isRecord } from "../json.ts";
 import { runSensing } from "../run.ts";
 import { readStdin } from "../stdin.ts";
 import { type ClaudeSettings, claudeCompactionPoint } from "./compaction-point.ts";
-import { readClaudeTranscript } from "./transcript.ts";
+import { readClaudeActivity, readClaudeTranscript } from "./transcript.ts";
 
 const MANAGED_SETTINGS =
   process.platform === "darwin"
@@ -34,17 +36,21 @@ const warn = (message: string) => process.stderr.write(`${message}\n`);
 
 async function main(): Promise<void> {
   const input = await readStdin();
-  if (!isRecord(input) || input.hook_event_name !== "PostToolUse") return;
+  if (!isRecord(input)) return;
+  const event = input.hook_event_name;
+  if (event !== "PostToolUse" && event !== "Stop") return;
   // A subagent's tool call: the pressure and the tools belong to the main conversation.
   if (typeof input.agent_id === "string") return;
   const { session_id: sessionId, transcript_path: transcriptPath, cwd } = input;
   if (typeof sessionId !== "string" || typeof transcriptPath !== "string") return;
+  const records = await readJsonLinesTail(transcriptPath, warn);
+  const countsKey = agentCountsKey(process.env);
+  if (countsKey !== undefined) await recordActivity(countsKey, readClaudeActivity(records), warn);
+  // Stop only counts the turn's last response, which no tool hook sees.
+  if (event === "Stop") return;
   // The hook's cwd follows the agent into subdirectories; project settings live at the root.
   const projectDir = process.env.CLAUDE_PROJECT_DIR || (typeof cwd === "string" ? cwd : undefined);
-  const [settings, records] = await Promise.all([
-    readSettings(projectDir),
-    readJsonLinesTail(transcriptPath, warn),
-  ]);
+  const settings = await readSettings(projectDir);
   const transcript = readClaudeTranscript(records);
   const notice = await runSensing({
     env: process.env,

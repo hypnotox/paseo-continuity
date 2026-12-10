@@ -1,14 +1,16 @@
+import type { CountsKey } from "../../shared/activity.ts";
 import { type AdviceAudience, pressureResetNotice } from "../../shared/advice.ts";
 import type { ContinuityToolName } from "../../shared/guidance.ts";
 import type { Thresholds } from "../../shared/pressure.ts";
 import { type PressureState, parsePressureState } from "../../shared/pressure-state.ts";
+import type { Observed } from "../activity.ts";
 import { sense } from "../sense.ts";
 import {
   mergeCompactionSettings,
   type OpenCodeModelLimit,
   openCodeCompactionPoint,
 } from "./compaction-point.ts";
-import { readOpenCodeMessages } from "./transcript.ts";
+import { readOpenCodeCompactions, readOpenCodeMessages } from "./transcript.ts";
 
 /** A model as OpenCode's session and catalog APIs name it. */
 interface ModelRef {
@@ -47,6 +49,8 @@ export interface OpenCodeHost {
 
 export interface SensingOptions {
   readonly host: OpenCodeHost;
+  /** Records a Paseo session's activity for the Paseo plugin. */
+  readonly record: (key: CountsKey, observed: Observed) => Promise<void>;
   readonly thresholds: Thresholds;
   /** OpenCode's configuration documents, lowest precedence first. */
   readonly readConfigs: () => Promise<readonly unknown[]>;
@@ -84,10 +88,18 @@ export class OpenCodeSensing {
     const { sessionID } = event;
     if (await this.isSubagent(sessionID)) return undefined;
     const { host } = this.options;
-    const transcript = readOpenCodeMessages(await host.session.context({ sessionID }));
+    const messages = await host.session.context({ sessionID });
+    const transcript = readOpenCodeMessages(messages);
     const key = stateKey(sessionID);
     const before = parsePressureState(await host.storage.get(key));
-    const audience: AdviceAudience = CONTINUITY_TOOL in event.tools ? "tools" : "user";
+    // The continuity tool marks a Paseo session, the only kind whose activity anyone reads.
+    const underPaseo = CONTINUITY_TOOL in event.tools;
+    if (underPaseo) {
+      // This hook runs once before each model call, so each run is one model step.
+      const observed = { steps: [Date.now()], compactions: readOpenCodeCompactions(messages) };
+      await this.options.record({ kind: "opencode", sessionId: sessionID }, observed);
+    }
+    const audience: AdviceAudience = underPaseo ? "tools" : "user";
     const result = sense({
       state: before,
       transcript,

@@ -1,7 +1,7 @@
 ---
 type: Project Topic
 title: Sensing hooks
-description: How the Claude Code, Antigravity, and Codex hooks, the OpenCode plugin, and the omp extension measure context usage, find where their harness compacts on its own, remember or re-emit pressure notices, and insert them, and how they are bundled, packaged, and installed; read before changing sensing/, the bundles, the harness manifests, the Codex install command, or package.json plugin entries.
+description: How the Claude Code, Antigravity, and Codex hooks, the OpenCode plugin, and the omp extension measure context usage, find where their harness compacts on its own, remember or re-emit pressure notices, insert them, and count model steps and compactions for the Paseo plugin, and how they are bundled, packaged, and installed; read before changing sensing/, the bundles, the harness manifests, the Codex install command, or package.json plugin entries.
 paths:
   - "sensing/**"
   - "dist/**"
@@ -21,8 +21,8 @@ Each harness runs a small hook or server plugin that warns the agent mid-turn as
 
 | Harness | Bundle | Event | Injection shape | Subagent handling |
 |---|---|---|---|---|
-| Claude Code | `dist/claude-hook.mjs` | `PostToolUse` | `additionalContext` | Skips inputs with `agent_id` |
-| Codex | Installed copy of `dist/codex-hook.mjs` | `PostToolUse` | `additionalContext` | Skips inputs with `agent_id` (subagents have own rollout) |
+| Claude Code | `dist/claude-hook.mjs` | `PostToolUse`; `Stop` (counting only) | `additionalContext` | Skips inputs with `agent_id` |
+| Codex | Installed copy of `dist/codex-hook.mjs` | `PostToolUse`; `Stop` (counting only) | `additionalContext` | Skips inputs with `agent_id` (subagents have own rollout) |
 | Antigravity | `dist/antigravity-hook.mjs` | `PreInvocation` (once/call) | `systemMessage` step (exact documented fields only—extra fields are silently dropped) | — |
 
 Each hook reads the last 1 MB of the harness transcript and delegates to `runSensing` (`sensing/run.ts`):
@@ -53,6 +53,24 @@ Each hook reads the last 1 MB of the harness transcript and delegates to `runSen
 - **Readings:** Calls `ctx.getContextBreakdown()` for `usedTokens`, `contextWindow`, and `thresholdTokens` (falling back field-by-field to `ctx.getContextUsage()` only when core breakdown fields are absent). Non-positive readings are ignored so cold starts or unset models never trigger false critical notices. Subagents (`ctx.agent?.kind === "sub"`) are skipped.
 - **Tool detection:** Calls `pi.getActiveTools()` inside the `context` handler (never at extension load time, where `omp` throws because the runtime is not initialized) and targets `tools` when `compact_session` or `handoff_session` is active.
 - **Fault isolation:** Any error in the handler logs to `console.error` and returns `undefined`, leaving the model call untouched.
+
+## Activity counts
+
+Every integration also counts the agent's model steps (one model response with the actions it requests) and compactions for the Paseo plugin's turn counter. Paseo offers no per-step signal: its usage updates arrive several times per request on Claude Code and from a timer on `omp` (established by reading Paseo 0.20.3's provider adapters), and its timeline cannot tell sequential tool-only steps from parallel calls.
+
+- **Counts files (`shared/activity.ts`, `sensing/activity.ts`):** `~/.cache/paseo-continuity/counts/<agent id>.json`, or `opencode-<session id>.json` for OpenCode, which serves every agent from one shared server without `PASEO_AGENT_ID`; Paseo's session ID for an OpenCode agent is the `ses_…` session ID. Each holds a total and the latest 64 occurrence times per kind, so the plugin can place a moment such as the last user message among them. Unlike status files they outlive the plugin process; the plugin removes them on archive or close. Writes are atomic renames, and a failed write only logs.
+- **Only under Paseo:** Hooks and `omp` count only with `PASEO_AGENT_ID` set; OpenCode only when the request's tools include `paseo_compact_session`. Subagents are skipped as for pressure.
+- **Re-reads count once:** Transcript-based counters pass every occurrence in the tail, and only those later than the latest counted time are added, so overlapping hooks of parallel tool calls write the same result.
+
+| Harness | Steps | Compactions |
+|---|---|---|
+| Claude Code | Distinct main-chain response message IDs (first record time); `<synthetic>` responses skipped. `Stop` counts the turn's final response, which no tool hook sees. | `compact_boundary` records |
+| Codex | Distinct `token_usage_record` response IDs, except the compaction call's own record (directly before the compaction marker, with no response item in between). `Stop` counts the final response. | `item_completed` `ContextCompaction` time (stays in the tail after the large `compacted` record leaves it), else the `compacted` record |
+| Antigravity | One per `PreInvocation` run | `CHECKPOINT` steps |
+| OpenCode | One per `context` hook run | The completed `compaction` message leading `session.context()` |
+| `omp` | One per `context` event | `session_compact` event (entry timestamp) |
+
+Established with Paseo 0.20.3, Claude Code 2.1.340, Codex 0.175.0, Antigravity 1.5.28, OpenCode 2.5.0, and `omp` 19.4.9 through an isolated daemon with throwaway agents: Claude Code's `Stop` fires at each main turn end with the same `session_id`; Claude Code, `omp`, and the agent process of each provider other than OpenCode carry `PASEO_AGENT_ID`; `omp` runs one process per agent; `omp` emits `session_compact` after every compaction path (read from its bundle). Not established: whether Antigravity's `PreInvocation` also runs for its compaction call, or OpenCode's `context` hook for retries.
 
 ## Where each harness compacts
 
@@ -102,12 +120,13 @@ Codex silently skips untrusted hooks in `codex exec` and `app-server` (which Pas
 
 `dist/codex-install.mjs` (`sensing/codex/install.ts`):
 
-- **Install / update:** Copies `dist/codex-hook.mjs` to `$CODEX_HOME/hooks/paseo-continuity.mjs` and appends one `PostToolUse` handler (`node '<path>'`, 10 s timeout) as the last group in `hooks.json` so no existing hooks shift. Re-running updates an existing handler in place and replaces only the script, keeping trust intact. Starts `codex app-server`, locates the handler in `hooks/list` by exact command, and writes only its hash via `config/batchWrite`. Previews changes and prompts before writing (`--yes` skips confirmation).
+- **Install / update:** Copies `dist/codex-hook.mjs` to `$CODEX_HOME/hooks/paseo-continuity.mjs` and appends one `PostToolUse` and one `Stop` handler (`node '<path>'`, 10 s timeout), each as the last group of its event in `hooks.json` so no existing hooks shift. Re-running updates existing handlers in place, adds a missing one (installs before activity counting had only `PostToolUse`), and replaces only the script, keeping trust intact. Starts `codex app-server`, locates the handlers in `hooks/list` by exact command, and writes only their hashes via `config/batchWrite`. Previews changes and prompts before writing (`--yes` skips confirmation).
 - **Remove (`--remove`):** Deletes the trust entry first via `config/value/write` (`null`), because keys encode positions in `hooks.json`, then removes the handler and script. Any hooks positioned after a removed group shift up and need re-review.
 
 ## Verifying changes
 
-- **Unit tests:** Cover compaction points, transcript readers against content-free probe fixtures (including compactions), sensing cores, throwaway-`HOME` passes, OpenCode and Codex config readers, `hooks.json` edits, bundled hook processes, importing the bundled OpenCode plugin with a substitute context, and `omp` usage/notice logic plus importing the bundled `dist/omp-extension.mjs` with a fake extension API.
+- **Unit tests:** Cover compaction points, transcript readers against content-free probe fixtures (including compactions), activity readers and counts files, sensing cores, throwaway-`HOME` passes, OpenCode and Codex config readers, `hooks.json` edits, bundled hook processes, importing the bundled OpenCode plugin with a substitute context, and `omp` usage/notice logic plus importing the bundled `dist/omp-extension.mjs` with a fake extension API.
+- **Test environment:** `tests/setup.ts` removes `PASEO_*` variables and points `HOME` at a temporary directory, because tests run inside Paseo sessions and would otherwise count into the real cache.
 - **Live checks (isolated only):** Set `PASEO_CONTINUITY_THRESHOLDS` low—including a run low enough to trigger on the first tool call, exercising cold-start status handling—and ask for sequential tool calls:
   - **Claude Code:** Throwaway `CLAUDE_CONFIG_DIR` with `claude plugin marketplace add` + `claude plugin install` (or `--plugin-dir <checkout>` outside Paseo).
   - **Antigravity:** Throwaway `HOME` with `agy plugin install <clean-copy>` (and project `.agents/hooks.json` in a throwaway directory when testing inside Paseo if auth prevents a blank `HOME`). Do not run Antigravity under a daemon whose `XDG_CONFIG_HOME` is overridden for OpenCode (hides Antigravity's auth scope), and preserve `ANTIGRAVITY_APP_DATA_DIR` when relying on existing auth.

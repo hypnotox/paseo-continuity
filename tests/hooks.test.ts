@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,7 +24,12 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
-function runHook(bundle: string, input: object): string {
+async function readCounts(name: string) {
+  const file = path.join(home, ".cache", "paseo-continuity", "counts", name);
+  return JSON.parse(await readFile(file, "utf8"));
+}
+
+function runHook(bundle: string, input: object, env: Record<string, string> = {}): string {
   const { PASEO_AGENT_ID: _agent, ...inherited } = process.env;
   const result = spawnSync(process.execPath, [path.join(root, "dist", bundle)], {
     input: JSON.stringify(input),
@@ -36,6 +41,7 @@ function runHook(bundle: string, input: object): string {
       CLAUDE_PROJECT_DIR: home,
       CODEX_HOME: home,
       PASEO_CONTINUITY_THRESHOLDS: LOW,
+      ...env,
     },
   });
   expect(result.status).toBe(0);
@@ -62,6 +68,23 @@ describe("the Claude Code hook", () => {
     expect(runHook("claude-hook.mjs", { ...input, hook_event_name: "Stop" })).toBe("");
     expect(runHook("claude-hook.mjs", { ...input, agent_id: "sub-1" })).toBe("");
   });
+
+  it("counts steps and compactions for the Paseo plugin, also at Stop", async () => {
+    const paseo = { PASEO_AGENT_ID: "agent-1" };
+    expect(runHook("claude-hook.mjs", { ...input, hook_event_name: "Stop" }, paseo)).toBe("");
+    const counts = await readCounts("agent-1.json");
+    expect(counts.steps.total).toBeGreaterThan(0);
+    expect(counts.compactions.total).toBe(1);
+    // A second run over the same transcript adds nothing.
+    runHook("claude-hook.mjs", input, paseo);
+    expect(await readCounts("agent-1.json")).toEqual(counts);
+  });
+
+  it("counts nothing for a subagent or outside Paseo", async () => {
+    runHook("claude-hook.mjs", { ...input, agent_id: "sub-1" }, { PASEO_AGENT_ID: "agent-1" });
+    runHook("claude-hook.mjs", input);
+    await expect(readCounts("agent-1.json")).rejects.toThrow();
+  });
 });
 
 describe("the Antigravity hook", () => {
@@ -77,6 +100,17 @@ describe("the Antigravity hook", () => {
     expect(Object.keys(output.injectSteps[0])).toEqual(["systemMessage"]);
     expect(Object.keys(output.injectSteps[0].systemMessage)).toEqual(["systemMessage"]);
     expect(output.injectSteps[0].systemMessage.systemMessage).toContain("pressure=critical");
+  });
+
+  it("counts one step per model call", async () => {
+    const input = {
+      hookEventName: "PreInvocation",
+      conversationId: "conversation-1",
+      transcriptPath: fixture("antigravity-transcript.jsonl"),
+    };
+    runHook("antigravity-hook.mjs", input, { PASEO_AGENT_ID: "agent-1" });
+    runHook("antigravity-hook.mjs", input, { PASEO_AGENT_ID: "agent-1" });
+    expect((await readCounts("agent-1.json")).steps.total).toBe(2);
   });
 });
 
@@ -99,5 +133,11 @@ describe("the Codex hook", () => {
   it("stays silent for other events and for subagent tool calls", () => {
     expect(runHook("codex-hook.mjs", { ...input, hook_event_name: "Stop" })).toBe("");
     expect(runHook("codex-hook.mjs", { ...input, agent_id: "sub-1" })).toBe("");
+  });
+
+  it("counts steps for the Paseo plugin at Stop", async () => {
+    const stop = { ...input, hook_event_name: "Stop" };
+    expect(runHook("codex-hook.mjs", stop, { PASEO_AGENT_ID: "agent-1" })).toBe("");
+    expect((await readCounts("agent-1.json")).steps.total).toBe(2);
   });
 });

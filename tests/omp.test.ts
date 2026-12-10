@@ -1,3 +1,6 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { ompPressureNotice, resolveOmpUsage } from "../sensing/omp/sensing.ts";
 
@@ -100,6 +103,39 @@ describe("ompPressureNotice", () => {
 });
 
 describe("the bundled omp extension", () => {
+  it("counts each model call and compaction of a Paseo agent's main session", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-continuity-omp-"));
+    const saved = { HOME: process.env.HOME, PASEO_AGENT_ID: process.env.PASEO_AGENT_ID };
+    process.env.HOME = home;
+    process.env.PASEO_AGENT_ID = "agent-1";
+    try {
+      const modulePath = new URL("../dist/omp-extension.mjs", import.meta.url).href;
+      type Handler = (event: object, ctx: { agent?: { kind?: string } }) => Promise<unknown>;
+      const { default: register } = (await import(modulePath)) as {
+        default: (pi: { on: (event: string, handler: Handler) => void }) => void;
+      };
+      const handlers = new Map<string, Handler>();
+      register({ on: (event, handler) => handlers.set(event, handler) });
+      const main = { agent: { kind: "main" } };
+      await handlers.get("context")?.({ messages: [] }, main);
+      await handlers.get("context")?.({ messages: [] }, { agent: { kind: "sub" } });
+      const compaction = { compactionEntry: { timestamp: "2026-12-10T10:00:00.000Z" } };
+      await handlers.get("session_compact")?.(compaction, main);
+      const file = path.join(home, ".cache", "paseo-continuity", "counts", "agent-1.json");
+      const counts = JSON.parse(await readFile(file, "utf8"));
+      expect(counts.steps.total).toBe(1);
+      expect(counts.compactions).toEqual({
+        total: 1,
+        recent: [Date.parse("2026-12-10T10:00:00.000Z")],
+      });
+    } finally {
+      process.env.HOME = saved.HOME;
+      if (saved.PASEO_AGENT_ID === undefined) delete process.env.PASEO_AGENT_ID;
+      else process.env.PASEO_AGENT_ID = saved.PASEO_AGENT_ID;
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it("injects a transient custom message on elevated pressure and stays silent at low", async () => {
     const modulePath = new URL("../dist/omp-extension.mjs", import.meta.url).href;
     const { default: register } = (await import(modulePath)) as {

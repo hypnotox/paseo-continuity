@@ -11,6 +11,7 @@ import { codexHome } from "./config.ts";
 import {
   findSensingHooks,
   hookCommand,
+  SENSING_EVENTS,
   withoutSensingHooks,
   withSensingHook,
 } from "./hooks-file.ts";
@@ -68,16 +69,23 @@ async function install(home: string, assumeYes: boolean): Promise<void> {
   const hooksFile = path.join(home, "hooks.json");
   const script = installedHook(home);
   const command = hookCommand(script);
-  const installation = withSensingHook(await readHooksFile(hooksFile), script, command);
+  let document = await readHooksFile(hooksFile);
+  const changedEvents: string[] = [];
+  for (const event of SENSING_EVENTS) {
+    const installation = withSensingHook(document, script, command, event);
+    document = installation.document;
+    if (installation.changed) changedEvents.push(event);
+  }
+  const events = SENSING_EVENTS.join(" and ");
   console.log(
     [
       "This will:",
       `- copy the sensing hook to ${script}`,
-      installation.changed
-        ? `- add a PostToolUse hook running \`${command}\` to ${hooksFile}`
-        : `- keep its PostToolUse hook in ${hooksFile}`,
-      `- record your trust in that hook in ${path.join(home, "config.toml")} through Codex`,
-      "The hook reads Codex's session rollout and config.toml and inserts one line when context pressure changes.",
+      changedEvents.length > 0
+        ? `- add or update ${changedEvents.join(" and ")} hooks running \`${command}\` in ${hooksFile}`
+        : `- keep its ${events} hooks in ${hooksFile}`,
+      `- record your trust in those hooks in ${path.join(home, "config.toml")} through Codex`,
+      "The hook reads Codex's session rollout and config.toml, inserts one line when context pressure changes, and under Paseo counts model steps and compactions for the Paseo plugin.",
     ].join("\n"),
   );
   if (!(await confirm("Proceed?", assumeYes))) {
@@ -85,20 +93,22 @@ async function install(home: string, assumeYes: boolean): Promise<void> {
     return;
   }
   await writeAtomically(script, await readFile(BUNDLED_HOOK, "utf8"));
-  if (installation.changed) {
-    await writeAtomically(hooksFile, `${JSON.stringify(installation.document, null, 2)}\n`);
+  if (changedEvents.length > 0) {
+    await writeAtomically(hooksFile, `${JSON.stringify(document, null, 2)}\n`);
   }
   await withAppServer(async (server) => {
-    // Found by its command, so the key is whatever path spelling Codex itself uses.
-    const hook = (await server.userHooks(process.cwd())).find(
+    // Found by their command, so the keys are whatever path spelling Codex itself uses.
+    const hooks = (await server.userHooks(process.cwd())).filter(
       (listed) => listed.command === command,
     );
-    if (hook === undefined) {
+    if (hooks.length < SENSING_EVENTS.length) {
       throw new Error(
-        `the hook script and ${hooksFile} are written, but Codex does not list the hook, so it is not trusted; check ${hooksFile} and run this command again`,
+        `the hook script and ${hooksFile} are written, but Codex does not list all ${events} hooks, so they are not trusted; check ${hooksFile} and run this command again`,
       );
     }
-    if (hook.trustStatus !== "trusted") await server.trust(hook);
+    for (const hook of hooks) {
+      if (hook.trustStatus !== "trusted") await server.trust(hook);
+    }
   });
   console.log("Installed. New Codex sessions run the hook.");
 }
@@ -107,11 +117,14 @@ async function remove(home: string, assumeYes: boolean): Promise<void> {
   const hooksFile = path.join(home, "hooks.json");
   const script = installedHook(home);
   const document = await readHooksFile(hooksFile);
-  const count = findSensingHooks(document, script).length;
+  const count = SENSING_EVENTS.reduce(
+    (total, event) => total + findSensingHooks(document, script, event).length,
+    0,
+  );
   console.log(
     [
       "This will:",
-      `- remove ${count} PostToolUse hook(s) running ${script} from ${hooksFile}`,
+      `- remove ${count} hook(s) running ${script} from ${hooksFile}`,
       `- remove their trust entries from ${path.join(home, "config.toml")} through Codex`,
       `- delete ${script}`,
     ].join("\n"),

@@ -1,3 +1,4 @@
+import { agentCountsKey, recordActivity } from "../activity.ts";
 import { thresholdsFrom } from "../thresholds.ts";
 import {
   type OmpAgentIdentity,
@@ -21,6 +22,11 @@ interface OmpExtensionContext {
   getContextUsage?: () => OmpContextUsage | undefined;
 }
 
+/** omp's event after a compaction, whatever started it. */
+interface OmpSessionCompactEvent {
+  readonly compactionEntry?: { readonly timestamp?: unknown };
+}
+
 interface OmpExtensionApi {
   on(
     event: "context",
@@ -28,6 +34,10 @@ interface OmpExtensionApi {
       event: OmpContextEvent,
       ctx: OmpExtensionContext,
     ) => Promise<OmpContextEventResult | undefined>,
+  ): void;
+  on(
+    event: "session_compact",
+    handler: (event: OmpSessionCompactEvent, ctx: OmpExtensionContext) => Promise<void>,
   ): void;
   getActiveTools?: () => string[];
 }
@@ -49,15 +59,27 @@ function hasBreakdownCore(breakdown: OmpContextBreakdown | null | undefined): bo
 }
 
 /**
- * omp extension entry: injects a transient pressure notice on each model call
- * while pressure is medium, high, or critical, without storing it in history.
+ * omp extension entry: counts model steps and compactions for the Paseo
+ * plugin, and injects a transient pressure notice on each model call while
+ * pressure is medium, high, or critical, without storing it in history.
  */
 export default function paseoContinuityExtension(pi: OmpExtensionApi): void {
   const thresholds = thresholdsFrom(process.env, warn);
+  // Paseo runs one omp process per agent, so the agent's ID is in the environment.
+  const countsKey = agentCountsKey(process.env);
+
+  pi.on("session_compact", async (event, ctx) => {
+    if (countsKey === undefined || ctx.agent?.kind === "sub") return;
+    const stamp = event.compactionEntry?.timestamp;
+    const at = typeof stamp === "string" ? Date.parse(stamp) : Number.NaN;
+    await recordActivity(countsKey, { compactions: [Number.isNaN(at) ? Date.now() : at] }, warn);
+  });
 
   pi.on("context", async (event, ctx) => {
     try {
       if (ctx.agent?.kind === "sub") return undefined;
+      // The context event runs once before each model call, so each run is one model step.
+      if (countsKey !== undefined) await recordActivity(countsKey, { steps: [Date.now()] }, warn);
       let breakdown: OmpContextBreakdown | undefined;
       try {
         breakdown = await ctx.getContextBreakdown?.();
