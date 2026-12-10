@@ -11,15 +11,17 @@ paths:
   - "shared/inserted-context.ts"
   - "shared/session-stats.ts"
   - "shared/stats-contract.ts"
+  - "index.client.tsx"
+  - "client/**"
 ---
 
 # Paseo plugin
 
-The repository root is a Paseo plugin (`paseo-plugin.json` and `index.server.ts`) compiled directly by Paseo. Architecture and rationale live in [actions in one Paseo plugin, sensing per harness](../decisions/actions-in-paseo-sensing-per-harness.md) and [turn-end actions through Paseo's queue](../decisions/turn-end-actions-through-paseo-queue.md).
+The repository root is a Paseo plugin (`paseo-plugin.json`, `index.server.ts`, and `index.client.tsx`) compiled directly by Paseo; it requires Paseo 0.20.3 or newer for composer pill items and the timeline's message projection the turn counter reads. Architecture and rationale live in [actions in one Paseo plugin, sensing per harness](../decisions/actions-in-paseo-sensing-per-harness.md) and [turn-end actions through Paseo's queue](../decisions/turn-end-actions-through-paseo-queue.md).
 
 ## Bundler constraints
 
-- Paseo accepts only `index.server.ts`, `index.client.ts`, and modules under `server/`, `client/`, and `shared/`. `shared/` may not import Node built-ins because Paseo compiles it as shared code; sensing hooks import `shared/` too.
+- Paseo accepts only `index.server.ts`, `index.client.ts(x)`, and modules under `server/`, `client/`, and `shared/`. The client bundle runs inside the Paseo app with React supplied by Paseo; `react` and `@types/react` are development dependencies for type checks only. `shared/` may not import Node built-ins because Paseo compiles it as shared code; sensing hooks import `shared/` too.
 - On a clean Git install (no `node_modules`), Paseo's bundler resolves only `@getpaseo/plugin/*` and `zod`, rejecting even `import type` from `@getpaseo/client` or `@getpaseo/protocol/*`. Derive needed Paseo types from `@getpaseo/plugin/server` in `server/paseo-types.ts`. Biome enforces both import boundaries.
 - The `@getpaseo/plugin` dev dependency can be newer than the minimum Paseo version in `paseo-plugin.json`, so type checks do not catch an API the minimum lacks; treat such fields as optional and keep a fallback.
 
@@ -85,6 +87,8 @@ Each agent's turn counter counts model steps, compactions, and handoffs since th
 - **Sessions:** A handoff successor is created with the predecessor's view as carried counts plus one handoff, owned by the predecessor; the successor adopts stats whose owner matches its `paseo-continuity.predecessor` and rewrites the owner. Stats with any other owner, such as metadata copied into a new agent, start a new session. Paseo's fork builds a prompt for a new agent rather than copying the agent.
 - **Counts files:** Named by agent ID, or `opencode-<session id>` for OpenCode agents from `persistence.sessionId` (Paseo 0.20.3 reports Codex's thread ID, OpenCode's `ses_…` session ID, and Claude Code's session ID there; Antigravity's is a wrapped plugin value). The tracker watches the counts directory and removes an agent's counts when it is archived or removed, not when it closes, since a closed agent can resume.
 - **Subscription:** `session-stats` (`shared/stats-contract.ts`) takes an agent ID and pushes the view at once and whenever it changes, to each subscriber only views it has not seen.
+- **Pill (`client/session-stats-pill.tsx`):** A composer pill item subscribes per agent and renders `ComposerPill` with the since-input counts as `12t · 1c · 0h`, only when more than one step or any compaction or handoff happened; pressing it opens a popover with a Markdown table of since-input and session counts.
+- **Live check:** Established end to end with Paseo 0.20.3 and Claude Code 2.1.340 on an isolated daemon, plugin installed from a clean copy, throwaway agent, and project-level sensing hooks: sequential steps, reset on a new message, a manual `/compact` (counted at the next hook, placed before the input), `compact_session` with its continue message (no reset), and a handoff (successor adopts carried counts plus one handoff; the predecessor's counts file is removed on archive). The rendered pill and popover were not observed in the app.
 
 ## Agent feed
 

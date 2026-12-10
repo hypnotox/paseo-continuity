@@ -9,16 +9,20 @@ import { SessionStatsTracker } from "../server/session-stats.ts";
 import { inputTime } from "../server/turn-input.ts";
 import { type ActivityCounts, NO_ACTIVITY } from "../shared/activity.ts";
 import {
+  compactNotation,
   freshStats,
   NO_COUNTS,
   STATS_KEY,
   type StatsView,
+  spelledOut,
   statsMetadata,
   statsOf,
+  statsTable,
   successorStats,
   viewOf,
   withInput,
   withInputTotals,
+  worthShowing,
 } from "../shared/session-stats.ts";
 
 const counts = (steps: number[], compactions: number[] = [], extra = 0): ActivityCounts => ({
@@ -87,6 +91,36 @@ describe("session stats", () => {
       carriedSinceInput: NO_COUNTS,
       input: null,
     });
+  });
+});
+
+describe("the pill", () => {
+  const counts12 = { steps: 12, compactions: 1, handoffs: 0 };
+
+  it("uses the compact notation and spells it out for its title", () => {
+    expect(compactNotation(counts12)).toBe("12t · 1c · 0h");
+    expect(spelledOut({ steps: 1, compactions: 0, handoffs: 2 })).toBe(
+      "1 turn, 0 compactions, 2 handoffs since the last input",
+    );
+  });
+
+  it("shows after more than one turn, or after any compaction or handoff", () => {
+    expect(worthShowing(NO_COUNTS)).toBe(false);
+    expect(worthShowing({ ...NO_COUNTS, steps: 1 })).toBe(false);
+    expect(worthShowing({ ...NO_COUNTS, steps: 2 })).toBe(true);
+    expect(worthShowing({ ...NO_COUNTS, compactions: 1 })).toBe(true);
+    expect(worthShowing({ ...NO_COUNTS, handoffs: 1 })).toBe(true);
+  });
+
+  it("tabulates both stretches for the popover", () => {
+    const table = statsTable({ sinceInput: counts12, session: { ...counts12, steps: 40 } });
+    expect(table.split("\n")).toEqual([
+      "| | Since last input | Session |",
+      "|---|---:|---:|",
+      "| Turns | 12 | 40 |",
+      "| Compactions | 1 | 1 |",
+      "| Handoffs | 0 | 0 |",
+    ]);
   });
 });
 

@@ -200,3 +200,32 @@ export function statsMetadata(stats: SessionStats): Record<string, unknown> {
           },
   };
 }
+
+/** The pill's text, since the last input: `12t · 1c · 0h`. */
+export function compactNotation(counts: Counts): string {
+  return `${counts.steps}t · ${counts.compactions}c · ${counts.handoffs}h`;
+}
+
+/** The pill's accessible label and tooltip, spelled out. */
+export function spelledOut(counts: Counts): string {
+  const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
+  return `${plural(counts.steps, "turn")}, ${plural(counts.compactions, "compaction")}, ${plural(counts.handoffs, "handoff")} since the last input`;
+}
+
+/** Whether the pill shows: more than one turn, or any compaction or handoff, since the input. */
+export function worthShowing(counts: Counts): boolean {
+  return counts.steps > 1 || counts.compactions > 0 || counts.handoffs > 0;
+}
+
+/** The popover's table of both stretches, as Markdown. */
+export function statsTable(view: StatsView): string {
+  const row = (label: string, key: keyof Counts) =>
+    `| ${label} | ${view.sinceInput[key]} | ${view.session[key]} |`;
+  return [
+    "| | Since last input | Session |",
+    "|---|---:|---:|",
+    row("Turns", "steps"),
+    row("Compactions", "compactions"),
+    row("Handoffs", "handoffs"),
+  ].join("\n");
+}

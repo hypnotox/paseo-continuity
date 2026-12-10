@@ -22,10 +22,13 @@
     "allowImportingTsExtensions": true,
     "skipLibCheck": true,
     "types": ["node"],
-    "resolveJsonModule": true
+    "resolveJsonModule": true,
+    "jsx": "react-jsx"
   },
   "include": [
     "index.server.ts",
+    "index.client.tsx",
+    "client/**/*.tsx",
     "shared/**/*.ts",
     "server/**/*.ts",
     "sensing/**/*.ts",

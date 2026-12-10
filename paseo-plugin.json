@@ -1,6 +1,6 @@
 {
   "id": "paseo-continuity",
   "name": "Context continuity",
-  "description": "Lets agents compact or hand off their session at a safe point and publishes context usage for pressure notices.",
-  "requirements": { "paseo": ">=0.19.3" }
+  "description": "Lets agents compact or hand off their session at a safe point, publishes context usage for pressure notices, and counts turns, compactions, and handoffs since your last message.",
+  "requirements": { "paseo": ">=0.20.3" }
 }

@@ -37,8 +37,10 @@
     "@biomejs/biome": "*",
     "@getpaseo/plugin": "0.20.3",
     "@types/node": "22",
+    "@types/react": "~19.2.0",
     "esbuild": "0.28.2",
     "knip": "*",
+    "react": "^19.1.0",
     "typescript": "*",
     "vitest": "*",
     "zod": "^4.4.3"

@@ -2,6 +2,7 @@
   "$schema": "https://unpkg.com/knip@latest/schema.json",
   "entry": [
     "index.server.ts",
+    "index.client.tsx",
     "sensing/*/hook.ts",
     "sensing/opencode/plugin.ts",
     "sensing/codex/install.ts",

@@ -10,7 +10,7 @@ Supports **Claude Code**, **Antigravity** (`agy`), **OpenCode**, **Codex**, and 
 ## Requirements
 
 - **Node.js 22+** on `PATH` for the sensing hooks (nothing to build or `npm install`—every hook is a single committed JavaScript bundle)
-- **Paseo 0.19.3+** (optional; required for `compact_session` and `handoff_session`)
+- **Paseo 0.20.3+** (optional; required for `compact_session`, `handoff_session`, and the turn counter)
 - **OpenCode 2+** (if using OpenCode)
 - **omp 19.4+** (if using omp)
 
@@ -164,6 +164,14 @@ When the Paseo plugin is active, agents receive two auto-approved tools and brie
 
 Every message the plugin or a hook inserts is wrapped in `<inserted-context source="paseo-continuity/…">` tags so the agent can distinguish it from user text.
 
+### Turn counter
+
+A pill above each agent's composer shows how much the agent did on its own since your last message, as `12t · 1c · 0h`: turns, compactions, and handoffs. A turn is one model step with the actions it requests; the harness's sensing integration counts them exactly, so the counter needs it installed. The pill appears after more than one turn, or after any compaction or handoff. Pressing it shows the same counts since your last message and for the whole session.
+
+- **Last input:** Your message, or the parent agent's prompt to a subagent, that starts a turn. Messages steered into a running turn do not reset the counter; one that arrives after the agent settled starts a new turn and does. Notifications, messages from subagents or other agents, schedules, and the plugin's own messages never reset it.
+- **Session:** Starts with a new agent, including a fork, and continues across `handoff_session`, whose successor inherits the counts.
+- **Compactions:** Manual, automatic, and `compact_session` compactions all count. Claude Code runs no hook after a manual `/compact`, so it appears with the agent's next step.
+
 ### Handoff metadata for other Paseo plugins
 
 Each handoff successor is created with metadata `"paseo-continuity.predecessor"` set to its immediate predecessor's Paseo agent ID (string). Other Paseo plugins see it in `agent.create.before`, `agent.open.before`, `agent.create.after`, and agent snapshots.
@@ -171,7 +179,7 @@ Each handoff successor is created with metadata `"paseo-continuity.predecessor"`
 - **Immediate predecessor only:** A subsequent handoff points to the agent that handed off, not the original session.
 - **Predecessor is still live at creation:** The old agent stays unarchived during the successor's `agent.create.before` and initial `agent.open.before`, and is archived only after the kickoff is sent.
 - **Creation is not proof of completion:** If a message reaches the old agent during creation or sending the kickoff fails, the successor is archived while the old agent continues; a later handoff creates another successor with the same predecessor ID. Avoid irreversible teardown on the predecessor at creation time.
-- Other `paseo-continuity` metadata keys (`"paseo-continuity"` and `"paseo-continuity.creation"`) are internal.
+- Other `paseo-continuity` metadata keys (`"paseo-continuity"`, `"paseo-continuity.creation"`, and `"paseo-continuity.stats"`) are internal.
 
 ## Configuration
 

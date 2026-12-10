@@ -3,6 +3,8 @@
   "files": {
     "includes": [
       "index.server.ts",
+      "index.client.tsx",
+      "client/**",
       "shared/**",
       "server/**",
       "sensing/**",
@@ -45,7 +47,7 @@
   },
   "overrides": [
     {
-      "includes": ["index.server.ts", "server/**", "shared/**"],
+      "includes": ["index.server.ts", "index.client.tsx", "server/**", "client/**", "shared/**"],
       "linter": {
         "rules": {
           "style": {
