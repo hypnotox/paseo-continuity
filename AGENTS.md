@@ -26,6 +26,10 @@ Edit `AGENTS.md` and `CLAUDE.md` directly; they are author-owned (`./awf docs ag
 
 Before committing, review the full diff, stage the complete change, then run `npm run check` and `./awf check`. AWF checks the working tree, not an isolated staged snapshot.
 
+## Releases
+
+A release must raise `version` to the same value in `package.json`, `plugin.json`, `.claude-plugin/plugin.json`, and the plugin entry in `.claude-plugin/marketplace.json`, because Claude Code decides from this version whether an installed plugin has an update. Before 1.0, raise the minor version when the commits since the last `v*` tag include a feature and the patch version otherwise. Commit the bump alone as `chore: release X.Y.Z`, then tag that commit `vX.Y.Z`; tagging and pushing need the user's confirmation.
+
 ## References
 
 - [README.md](README.md): user-facing behavior, installation, and configuration.
