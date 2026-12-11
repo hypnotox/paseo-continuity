@@ -326,6 +326,27 @@ describe("HandoffCoordinator.settle", () => {
     expect(world.state.queue[0]?.text).toContain("messages reached you");
   });
 
+  it("archives the successor and notifies the old agent if the post-kickoff check fails", async () => {
+    const world = fakeWorld();
+    const refresh = world.context.agent.refresh;
+    let failRefresh = false;
+    Object.assign(world.context.agent, {
+      refresh: async () => {
+        if (failRefresh) throw new Error("daemon disconnected");
+        return refresh();
+      },
+    });
+    world.state.onSuccessorSend = () => {
+      failRefresh = true;
+    };
+    const coordinator = await requested(world);
+    world.endTurn();
+    await coordinator.settle(world.context, TURN, completed);
+    expect(world.state.successors[0]?.archived).toBe(true);
+    expect(world.state.archived).toBe(false);
+    expect(world.state.queue[0]?.text).toContain("daemon disconnected");
+  });
+
   it("tells the old agent when archiving it fails after the successor took over", async () => {
     const world = fakeWorld();
     world.state.failArchive = true;

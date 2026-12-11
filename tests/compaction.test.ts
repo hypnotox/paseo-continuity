@@ -1,6 +1,13 @@
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { describe, expect, it } from "vitest";
-import { type CompactionAgent, requestCompaction, settleCompaction } from "../server/compaction.ts";
+import { AfterTurnCompactor } from "../server/after-turn-compaction.ts";
+import { AgentWork } from "../server/agent-work.ts";
+import {
+  type CompactionAgent,
+  compactTool,
+  requestCompaction,
+  settleCompaction,
+} from "../server/compaction.ts";
 import { pendingMetadata } from "../server/pending.ts";
 
 interface Sent {
@@ -152,6 +159,24 @@ describe("requestCompaction", () => {
     const result = await requestCompaction(asAgent(agent), "claude", "keep", stop.signal);
     expect(result.isError).toBe(true);
     expect(agent.state.queue).toEqual([]);
+  });
+
+  it("serializes simultaneous queued compact_session tool calls through AgentWork", async () => {
+    const agent = fakeAgent();
+    const work = new AgentWork();
+    const tool = compactTool(new AfterTurnCompactor(work, () => {}), work);
+    const context = {
+      agent: { id: "agent-1", provider: "claude" },
+      paseo: { agents: { ref: () => agent } },
+      signal: live(),
+    } as never;
+    const [first, second] = await Promise.all([
+      tool.execute({ instructions: "first" }, context),
+      tool.execute({ instructions: "second" }, context),
+    ]);
+    expect(first.isError).toBeUndefined();
+    expect(second.isError).toBe(true);
+    expect(texts(agent)).toEqual(["/compact first"]);
   });
 });
 

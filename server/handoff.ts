@@ -247,7 +247,14 @@ export class HandoffCoordinator {
     turnId: string,
     userMessageAt: string | null,
   ): Promise<boolean> {
-    const recheck = await lookAfterTurn(agent, turnId, userMessageAt);
+    let recheck: Awaited<ReturnType<typeof lookAfterTurn>>;
+    try {
+      recheck = await lookAfterTurn(agent, turnId, userMessageAt);
+    } catch (error) {
+      await successor.archive().catch(this.#report);
+      await this.#notify(agent, { reason: "failed", error: describe(error) });
+      return false;
+    }
     if (recheck === "quiet") return true;
     await successor.archive().catch(this.#report);
     const cancellation: HandoffCancellation =

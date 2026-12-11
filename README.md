@@ -176,8 +176,8 @@ A pill above each agent's composer shows how much the agent did on its own since
 Each handoff successor is created with metadata `"paseo-continuity.predecessor"` set to its immediate predecessor's Paseo agent ID (string). Other Paseo plugins see it in `agent.create.before`, `agent.open.before`, `agent.create.after`, and agent snapshots.
 
 - **Immediate predecessor only:** A subsequent handoff points to the agent that handed off, not the original session.
-- **Predecessor is still live at creation:** The old agent stays unarchived during the successor's `agent.create.before` and initial `agent.open.before`, and is archived only after the kickoff is sent.
-- **Creation is not proof of completion:** If a message reaches the old agent during creation or sending the kickoff fails, the successor is archived while the old agent continues; a later handoff creates another successor with the same predecessor ID. Avoid irreversible teardown on the predecessor at creation time.
+- **Predecessor is still live at creation:** The old agent stays unarchived during the successor's `agent.create.before` and initial `agent.open.before`, and is archived only after the kickoff is sent and the old agent is confirmed still quiet.
+- **Creation is not proof of completion:** If a message reaches the old agent during creation or kickoff, or sending the kickoff fails, the successor is archived while the old agent continues; a later handoff creates another successor with the same predecessor ID. Avoid irreversible teardown on the predecessor at creation time.
 - Other `paseo-continuity` metadata keys (`"paseo-continuity"`, `"paseo-continuity.creation"`, and `"paseo-continuity.stats"`) are internal.
 
 ## Configuration
