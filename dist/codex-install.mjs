@@ -134,8 +134,15 @@ function codexHome(env) {
 function sensingHandler(command) {
   return { type: "command", command, timeout: 10 };
 }
+function posixQuote(value) {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
 function hookCommand(scriptPath) {
-  return `node '${scriptPath.replaceAll("'", "'\\''")}'`;
+  return `node ${posixQuote(scriptPath)}`;
+}
+function isSensingCommand(command, scriptPath) {
+  if (command === void 0) return false;
+  return command.includes(scriptPath) || command.includes(posixQuote(scriptPath));
 }
 var SENSING_EVENTS = ["PostToolUse", "Stop"];
 function eventGroups(document, event) {
@@ -147,7 +154,7 @@ function handlersOf(group) {
   return isRecord(group) && Array.isArray(group.hooks) ? group.hooks : [];
 }
 function runsScript(hook, scriptPath) {
-  return isRecord(hook) && typeof hook.command === "string" && hook.command.includes(scriptPath);
+  return isRecord(hook) && typeof hook.command === "string" && isSensingCommand(hook.command, scriptPath);
 }
 function findSensingHooks(document, scriptPath, event) {
   const positions = [];
@@ -306,7 +313,7 @@ async function remove(home, assumeYes) {
     await withAppServer(async (server) => {
       const hooks = await server.userHooks(process.cwd());
       for (const hook of hooks) {
-        if (hook.command?.includes(script)) await server.forget(hook.key);
+        if (isSensingCommand(hook.command, script)) await server.forget(hook.key);
       }
     });
     const remaining = withoutSensingHooks(document, script);

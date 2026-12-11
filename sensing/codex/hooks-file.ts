@@ -12,9 +12,19 @@ function sensingHandler(command: string): Record<string, unknown> {
   return { type: "command", command, timeout: 10 };
 }
 
+function posixQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
 /** The shell command that runs the installed script, quoted for a POSIX shell. */
 export function hookCommand(scriptPath: string): string {
-  return `node '${scriptPath.replaceAll("'", "'\\''")}'`;
+  return `node ${posixQuote(scriptPath)}`;
+}
+
+/** Whether a hook command runs the installed script, raw or POSIX-quoted. */
+export function isSensingCommand(command: string | undefined, scriptPath: string): boolean {
+  if (command === undefined) return false;
+  return command.includes(scriptPath) || command.includes(posixQuote(scriptPath));
 }
 
 type Document = Record<string, unknown>;
@@ -40,7 +50,9 @@ function handlersOf(group: unknown): unknown[] {
 
 /** Whether a handler runs the installed script, recognized by its path whatever the quoting. */
 function runsScript(hook: unknown, scriptPath: string): boolean {
-  return isRecord(hook) && typeof hook.command === "string" && hook.command.includes(scriptPath);
+  return (
+    isRecord(hook) && typeof hook.command === "string" && isSensingCommand(hook.command, scriptPath)
+  );
 }
 
 /** Every handler for an event that runs the installed script. */

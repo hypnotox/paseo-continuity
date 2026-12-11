@@ -4,6 +4,7 @@ import { codexCompactionSettings, rootTomlScalars } from "../sensing/codex/confi
 import {
   findSensingHooks,
   hookCommand,
+  isSensingCommand,
   withoutSensingHooks,
   withSensingHook,
 } from "../sensing/codex/hooks-file.ts";
@@ -221,5 +222,37 @@ describe("hooks.json edits", () => {
       hooks: { PostToolUse: [other] },
     });
     expect(withoutSensingHooks(both({}), script)).toEqual({ hooks: {} });
+  });
+
+  it("reinstalls in place and removes cleanly when the script path contains an apostrophe", () => {
+    const quotedScript = "/tmp/o'brien/.codex/hooks/paseo-continuity.mjs";
+    const quotedCommand = hookCommand(quotedScript);
+    const firstPost = withSensingHook({}, quotedScript, quotedCommand, "PostToolUse");
+    const firstBoth = withSensingHook(firstPost.document, quotedScript, quotedCommand, "Stop");
+
+    expect(findSensingHooks(firstBoth.document, quotedScript, "PostToolUse")).toEqual([
+      { group: 0, handler: 0 },
+    ]);
+    expect(findSensingHooks(firstBoth.document, quotedScript, "Stop")).toEqual([
+      { group: 0, handler: 0 },
+    ]);
+
+    const reinstalled = withSensingHook(
+      firstBoth.document,
+      quotedScript,
+      quotedCommand,
+      "PostToolUse",
+    );
+    expect(reinstalled).toEqual({
+      document: firstBoth.document,
+      position: { group: 0, handler: 0 },
+      changed: false,
+    });
+
+    expect(isSensingCommand(quotedCommand, quotedScript)).toBe(true);
+    expect(isSensingCommand(`node "${quotedScript}"`, quotedScript)).toBe(true);
+    expect(isSensingCommand("python3 other.py", quotedScript)).toBe(false);
+    expect(isSensingCommand(undefined, quotedScript)).toBe(false);
+    expect(withoutSensingHooks(firstBoth.document, quotedScript)).toEqual({ hooks: {} });
   });
 });

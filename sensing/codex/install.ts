@@ -11,6 +11,7 @@ import { codexHome } from "./config.ts";
 import {
   findSensingHooks,
   hookCommand,
+  isSensingCommand,
   SENSING_EVENTS,
   withoutSensingHooks,
   withSensingHook,
@@ -138,7 +139,7 @@ async function remove(home: string, assumeYes: boolean): Promise<void> {
     await withAppServer(async (server) => {
       const hooks = await server.userHooks(process.cwd());
       for (const hook of hooks) {
-        if (hook.command?.includes(script)) await server.forget(hook.key);
+        if (isSensingCommand(hook.command, script)) await server.forget(hook.key);
       }
     });
     const remaining = withoutSensingHooks(document, script);
