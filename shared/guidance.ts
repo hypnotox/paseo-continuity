@@ -80,11 +80,7 @@ function cancellationCause(cancellation: HandoffCancellation): string {
   }
 }
 
-/**
- * The notice an agent gets when its handoff is canceled. It goes ahead of
- * queued messages where they can be resent unchanged, so the agent reads why
- * before it answers.
- */
+/** The notice an agent gets when its handoff is canceled; it is queued behind any waiting messages. */
 export function handoffCanceled(cancellation: HandoffCancellation): string {
   const cause = cancellationCause(cancellation);
   return insertedContext(

@@ -119,14 +119,18 @@ describe("AfterTurnCompactor.settle (Codex)", () => {
     expect(codex.texts()).not.toContain("/compact");
   });
 
-  it("puts the notice in front of a message still waiting in the queue", async () => {
+  it("leaves a waiting message untouched and queues the notice after it", async () => {
     const codex = fakeCodex();
     await requested(codex);
     codex.queues("a question");
+    const originalId = codex.state.queue[0]?.id;
     codex.endTurn();
     await codex.compactor.settle(codex.context, TURN, completed);
-    expect(codex.texts()).toHaveLength(1);
-    expect(codex.texts()[0]?.endsWith("a question")).toBe(true);
+    expect(codex.state.queue).toHaveLength(2);
+    expect(codex.state.queue[0]?.id).toBe(originalId);
+    expect(codex.state.queue[0]?.text).toBe("a question");
+    expect(codex.state.queue[1]?.id).toMatch(/^paseo-continuity-notice-/);
+    expect(codex.state.queue[1]?.text).toContain("canceled");
   });
 
   it("cancels with a notice when user input was steered into the requesting turn", async () => {

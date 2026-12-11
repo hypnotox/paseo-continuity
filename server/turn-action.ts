@@ -17,7 +17,7 @@ export type TurnActionAgent = Pick<
   PaseoAgentHandle,
   "id" | "metadata" | "status" | "activeTurn" | "refresh" | "setMetadata" | "send"
 > & {
-  readonly queue: Pick<PaseoAgentHandle["queue"], "list" | "withdraw">;
+  readonly queue: Pick<PaseoAgentHandle["queue"], "list">;
 };
 
 type ActionOf<K extends TurnAction["kind"]> = Extract<TurnAction, { readonly kind: K }>;
@@ -218,17 +218,6 @@ export async function quietOrCancellation(
   return { reason: "failed", error: "the agent did not become idle" };
 }
 
-/**
- * Whether waiting messages can be withdrawn and sent again with the notice in
- * front without changing them: only plain user messages qualify. A resend
- * would mark another sender's message as the user's, drop a provider switch,
- * and turn a leading slash command into plain text.
- */
-function canResend(waiting: readonly PaseoAgentQueueItem[]): boolean {
-  if (waiting[0]?.text.startsWith("/")) return false;
-  return waiting.every((item) => item.sender.kind === "user" && item.providerSwitch === undefined);
-}
-
 /** Queues a message from the plugin, tagged so its own messages can be told apart. */
 export function sendOwn(
   agent: Pick<TurnActionAgent, "send">,
@@ -239,39 +228,4 @@ export function sendOwn(
     activeTurnBehavior: "queue",
     messageId: `${OWN_MESSAGE_PREFIX}${label}-${randomUUID()}`,
   });
-}
-
-/**
- * Tells the agent why an action did not run. When the waiting messages are
- * plain user messages, they are withdrawn and sent again, the first with the
- * notice in front, so the agent reads why before it answers; otherwise the
- * notice is queued after them and they stay untouched.
- */
-export async function deliverNotice(
-  agent: TurnActionAgent,
-  notice: string,
-  report: (error: unknown) => void,
-): Promise<void> {
-  const { items } = await agent.queue.list();
-  const waiting = items.filter(isWaitingMessage).sort((a, b) => a.seq - b.seq);
-  const withdrawn: PaseoAgentQueueItem[] = [];
-  if (canResend(waiting)) {
-    for (const item of waiting) {
-      const result = await agent.queue.withdraw(item.id);
-      if (result.withdrawn) withdrawn.push(result.item);
-    }
-  }
-  const [first, ...rest] = withdrawn;
-  if (first === undefined) return sendOwn(agent, notice, "notice");
-  const resend = [{ ...first, text: `${notice}\n\n${first.text}` }, ...rest];
-  for (const [index, item] of resend.entries()) {
-    try {
-      await agent.send(item.text, { activeTurnBehavior: "queue", attachments: item.attachments });
-    } catch (error) {
-      const lost = withdrawn.slice(index).map((message) => message.text);
-      const message = `could not resend withdrawn messages ${JSON.stringify(lost)}`;
-      report(new Error(message, { cause: error }));
-      return;
-    }
-  }
 }

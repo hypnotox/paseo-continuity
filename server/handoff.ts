@@ -21,7 +21,6 @@ import {
   beginTurnAction,
   clearTurnAction,
   confirmTurnAction,
-  deliverNotice,
   hasWaitingMessage,
   lookAfterTurn,
   quietOrCancellation,
@@ -270,7 +269,7 @@ export class HandoffCoordinator {
   }
 
   #notify(agent: HandoffAgent, cancellation: HandoffCancellation): Promise<void> {
-    return deliverNotice(agent, handoffCanceled(cancellation), this.#report);
+    return sendOwn(agent, handoffCanceled(cancellation), "notice");
   }
 }
 

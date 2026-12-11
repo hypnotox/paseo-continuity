@@ -14,7 +14,6 @@ import {
   beginTurnAction,
   clearTurnAction,
   confirmTurnAction,
-  deliverNotice,
   quietOrCancellation,
   refusal,
   sendOwn,
@@ -270,7 +269,7 @@ export class AfterTurnCompactor {
   }
 
   #notify(agent: TurnActionAgent, cancellation: TurnActionCancellation): Promise<void> {
-    return deliverNotice(agent, compactionCanceled(cancellation), this.#report);
+    return sendOwn(agent, compactionCanceled(cancellation), "notice");
   }
 }
 

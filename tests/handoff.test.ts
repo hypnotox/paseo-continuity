@@ -294,24 +294,54 @@ describe("HandoffCoordinator.settle", () => {
 });
 
 describe("a message queued during the handoff turn", () => {
-  it("cancels the handoff and gets the notice in front", async () => {
+  it("cancels the handoff, leaves queued user messages untouched, and queues the notice after them", async () => {
     const world = fakeWorld();
     const coordinator = await requested(world);
     world.queues("first question", { attachments: [ATTACHMENT] });
     world.queues("second question");
+    const originalIds = world.state.queue.map((item) => item.id);
     await drain();
     expect(world.state.metadata["paseo-continuity"]).toBeUndefined();
-    const [first, second] = world.state.queue;
-    expect(first?.text).toMatch(/^<inserted-context source="paseo-continuity\/handoff">/);
-    expect(first?.text).toMatch(/<\/inserted-context>\n\nfirst question$/);
+    const [first, second, notice] = world.state.queue;
+    expect(first?.id).toBe(originalIds[0]);
+    expect(first?.text).toBe("first question");
     expect(first?.attachments).toEqual([ATTACHMENT]);
+    expect(second?.id).toBe(originalIds[1]);
     expect(second?.text).toBe("second question");
-    expect(world.state.queue).toHaveLength(2);
+    expect(notice?.id).toMatch(/^paseo-continuity-notice-/);
+    expect(notice?.text).toMatch(/^<inserted-context source="paseo-continuity\/handoff">/);
+    expect(world.state.queue).toHaveLength(3);
 
     world.endTurn();
     world.state.queue = [];
     await coordinator.settle(world.context, TURN, completed);
     expect(world.state.created).toEqual([]);
+  });
+
+  it("preserves queued user messages even if sending the cancellation notice fails", async () => {
+    const world = fakeWorld();
+    const errors: unknown[] = [];
+    const coordinator = new HandoffCoordinator(
+      new AgentWork(),
+      (error) => errors.push(error),
+      carry,
+    );
+    expect((await coordinator.request(world.context, "next", live())).isError).toBeUndefined();
+    Object.assign(world.context.agent, {
+      send: async () => {
+        throw new Error("send unavailable");
+      },
+    });
+    world.queues("first question", { attachments: [ATTACHMENT] });
+    world.queues("second question");
+    await drain();
+    expect(world.state.metadata["paseo-continuity"]).toBeUndefined();
+    expect(world.state.queue.map((item) => item.text)).toEqual([
+      "first question",
+      "second question",
+    ]);
+    expect(world.state.queue[0]?.attachments).toEqual([ATTACHMENT]);
+    expect(errors).toHaveLength(1);
   });
 
   it("leaves a slash command untouched and queues the notice after it", async () => {
