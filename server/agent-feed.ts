@@ -33,13 +33,13 @@ export class AgentFeed {
     // Updates reach a client only while it holds an agent-list subscription.
     const { subscription, entries } = await paseo.agents.list({ subscribe: {} });
     if (this.#stopped) {
-      void subscription.release();
+      void subscription.release().catch(() => {});
       return;
     }
     const unsubscribe = paseo.agents.subscribe((update) => this.#emit(update));
     this.#release = () => {
       unsubscribe();
-      void subscription.release();
+      void subscription.release().catch(() => {});
     };
     for (const { agent } of entries) this.#emit({ kind: "upsert", agent });
   }
