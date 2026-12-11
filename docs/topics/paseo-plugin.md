@@ -92,14 +92,14 @@ Each agent's turn counter counts model steps, compactions, and handoffs since th
 
 ## Agent feed
 
-`AgentFeed` (`server/agent-feed.ts`) holds the one agent-list subscription and fans updates out to the status publisher and the turn counter. The first hook call or subscription handler starts it, since only those receive the Paseo API.
+`AgentFeed` (`server/agent-feed.ts`) holds the one agent-list subscription and fans updates out to the status publisher and the turn counter. The first hook call or subscription handler starts it, since only those receive the Paseo API; concurrent calls share an in-flight start, and a failed start retries on the next call.
 
 ## Status files
 
 - Follows agent updates through the agent feed and writes `~/.cache/paseo-continuity/agents/<agent id>.json` for every interactively opened agent (`server/status-publisher.ts`, `server/status-store.ts`).
 - Writes `{ agentId }` immediately at session open—before Paseo reports any usage—so hooks know the continuity tools are present from the first tool call. Adds `usage` (used tokens, window size, timestamp) only when usage changes, avoiding noise from unrelated snapshot updates.
 - Paseo keeps `lastUsage` in memory only (empty after daemon restart). Paseo 0.20.3 updates it on Claude Code at each request's `message_start` and `message_delta`, on Codex per response, on OpenCode per step, on Antigravity on ACP `usage_update`, and on `omp` from a poller during turns (read from its provider adapters).
-- Removes an agent's status file and sibling `<agent id>.*` hook state files on close or archive, and removes the whole directory on plugin stop. Writes and removals serialize per agent via atomic temp-file renames. The path ignores `XDG_CACHE_HOME` so the daemon and harness processes always agree.
+- Removes an agent's status file and sibling `<agent id>.*` hook state files on close or archive, and removes only the statuses this plugin instance published on plugin stop so another daemon sharing `HOME` keeps its files. Writes and removals serialize per agent via atomic temp-file renames. The path ignores `XDG_CACHE_HOME` so the daemon and harness processes always agree.
 
 ## Verifying changes
 

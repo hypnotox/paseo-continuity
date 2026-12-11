@@ -5,7 +5,6 @@ import type { PaseoAgentUpdate } from "./paseo-types.ts";
 export interface StatusSink {
   write(status: AgentStatus): Promise<void>;
   remove(agentId: string): Promise<void>;
-  clear(): Promise<void>;
 }
 
 type AgentSnapshot = Extract<PaseoAgentUpdate, { kind: "upsert" }>["agent"];
@@ -34,21 +33,25 @@ export class StatusPublisher {
    * that at once: a hook can run before Paseo reports any usage.
    */
   equip(agentId: string): void {
+    if (this.#stopped) return;
     this.#equipped.add(agentId);
     if (this.#published.has(agentId)) return;
     this.#published.set(agentId, "equipped");
     this.#enqueue(agentId, () => this.#sink.write({ agentId, usage: undefined }));
   }
 
-  /** Stops publishing and removes every status once pending writes have settled. */
+  /** Stops publishing and removes only the statuses this plugin published once writes settle. */
   async stop(): Promise<void> {
     this.#stopped = true;
     await Promise.allSettled(this.#chains.values());
-    await this.#sink.clear();
+    const agentIds = [...this.#published.keys()];
+    this.#published.clear();
+    await Promise.all(agentIds.map((agentId) => this.#sink.remove(agentId).catch(this.#report)));
   }
 
   /** Follows one agent update from the agent feed. */
   apply(update: PaseoAgentUpdate): void {
+    if (this.#stopped) return;
     if (update.kind === "remove") {
       this.#forget(update.agentId);
       return;

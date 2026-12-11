@@ -36,9 +36,4 @@ export class StatusStore {
         .map((entry) => rm(path.join(this.#directory, entry), { force: true })),
     );
   }
-
-  /** Removes every status, for when the plugin stops and the tools disappear. */
-  async clear(): Promise<void> {
-    await rm(this.#directory, { recursive: true, force: true });
-  }
 }

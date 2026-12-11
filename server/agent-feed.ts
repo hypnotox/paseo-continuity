@@ -11,18 +11,31 @@ type Listener = (update: PaseoAgentUpdate) => void;
 export class AgentFeed {
   readonly #listeners: readonly Listener[];
   #release: (() => void) | undefined;
-  #started = false;
+  #starting: Promise<void> | undefined;
+  #stopped = false;
 
   constructor(listeners: readonly Listener[]) {
     this.#listeners = listeners;
   }
 
-  /** Subscribes once; later calls do nothing. */
-  async start(paseo: PaseoApi): Promise<void> {
-    if (this.#started) return;
-    this.#started = true;
+  /** Subscribes once; concurrent callers share the in-flight start, and a failed start retries. */
+  start(paseo: PaseoApi): Promise<void> {
+    if (this.#stopped || this.#release !== undefined) return Promise.resolve();
+    if (this.#starting !== undefined) return this.#starting;
+    const starting = this.#subscribe(paseo).finally(() => {
+      if (this.#starting === starting) this.#starting = undefined;
+    });
+    this.#starting = starting;
+    return starting;
+  }
+
+  async #subscribe(paseo: PaseoApi): Promise<void> {
     // Updates reach a client only while it holds an agent-list subscription.
     const { subscription, entries } = await paseo.agents.list({ subscribe: {} });
+    if (this.#stopped) {
+      void subscription.release();
+      return;
+    }
     const unsubscribe = paseo.agents.subscribe((update) => this.#emit(update));
     this.#release = () => {
       unsubscribe();
@@ -32,6 +45,7 @@ export class AgentFeed {
   }
 
   stop(): void {
+    this.#stopped = true;
     this.#release?.();
     this.#release = undefined;
   }

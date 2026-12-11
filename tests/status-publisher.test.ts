@@ -1,7 +1,11 @@
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import type { PaseoAgentUpdate, PaseoApi } from "@getpaseo/client";
 import { describe, expect, it } from "vitest";
 import { AgentFeed } from "../server/agent-feed.ts";
 import { StatusPublisher, type StatusSink } from "../server/status-publisher.ts";
+import { StatusStore } from "../server/status-store.ts";
 import type { AgentStatus } from "../shared/status.ts";
 
 type Snapshot = Extract<PaseoAgentUpdate, { kind: "upsert" }>["agent"];
@@ -17,10 +21,6 @@ function recordingSink() {
     remove: async (agentId) => {
       calls.push(`remove ${agentId}`);
       statuses.delete(agentId);
-    },
-    clear: async () => {
-      calls.push("clear");
-      statuses.clear();
     },
   };
   return { sink, calls, statuses };
@@ -103,7 +103,7 @@ describe("StatusPublisher", () => {
     expect([...statuses.keys()]).toEqual(["b"]);
   });
 
-  it("clears everything on stop after pending writes and ignores later updates", async () => {
+  it("removes its own statuses on stop after pending writes and ignores later updates", async () => {
     const { sink, calls } = recordingSink();
     const publisher = new StatusPublisher(sink, () => {});
     const { paseo, emit } = fakePaseo();
@@ -111,9 +111,30 @@ describe("StatusPublisher", () => {
     await feed(publisher).start(paseo);
     emit({ kind: "upsert", agent: snapshot("a", 10) });
     await publisher.stop();
+    publisher.equip("b");
     emit({ kind: "upsert", agent: snapshot("a", 30) });
     await settle();
-    expect(calls).toEqual(["write a equipped", "write a 10", "clear"]);
+    expect(calls).toEqual(["write a equipped", "write a 10", "remove a"]);
+  });
+
+  it("keeps another daemon's status files intact when stopping in a shared directory", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "paseo-continuity-shared-"));
+    try {
+      const directory = path.join(root, "agents");
+      const first = new StatusPublisher(new StatusStore(directory), () => {});
+      const second = new StatusPublisher(new StatusStore(directory), () => {});
+      first.equip("agent-a");
+      second.equip("agent-b");
+      await settle();
+      await writeFile(path.join(directory, "agent-a.pressure.json"), "{}");
+      await writeFile(path.join(directory, "agent-b.pressure.json"), "{}");
+
+      await first.stop();
+
+      expect((await readdir(directory)).sort()).toEqual(["agent-b.json", "agent-b.pressure.json"]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });
 
@@ -128,5 +149,89 @@ describe("AgentFeed", () => {
     subject.stop();
     emit({ kind: "remove", agentId: "a" });
     expect(seen).toEqual(["upsert", "remove"]);
+  });
+
+  it("retries starting after a transient failure on the first agent-list call", async () => {
+    const { paseo: working, emit } = fakePaseo([snapshot("a", 10)]);
+    let attempts = 0;
+    const paseo = {
+      agents: {
+        list: async () => {
+          attempts += 1;
+          if (attempts === 1) throw new Error("daemon starting");
+          return working.agents.list({ subscribe: {} });
+        },
+        subscribe: working.agents.subscribe,
+      },
+    } as unknown as PaseoApi;
+    const seen: string[] = [];
+    const subject = new AgentFeed([(update) => seen.push(update.kind)]);
+
+    await expect(subject.start(paseo)).rejects.toThrow("daemon starting");
+    await subject.start(paseo);
+    emit({ kind: "remove", agentId: "a" });
+    expect(attempts).toBe(2);
+    expect(seen).toEqual(["upsert", "remove"]);
+  });
+
+  it("shares one in-flight start across concurrent callers", async () => {
+    let listCalls = 0;
+    let resolveList!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      resolveList = resolve;
+    });
+    const { paseo: working } = fakePaseo([snapshot("a", 10)]);
+    const paseo = {
+      agents: {
+        list: async () => {
+          listCalls += 1;
+          await gate;
+          return working.agents.list({ subscribe: {} });
+        },
+        subscribe: working.agents.subscribe,
+      },
+    } as unknown as PaseoApi;
+    const seen: string[] = [];
+    const subject = new AgentFeed([(update) => seen.push(update.kind)]);
+
+    const first = subject.start(paseo);
+    const second = subject.start(paseo);
+    resolveList();
+    await Promise.all([first, second]);
+    expect(listCalls).toBe(1);
+    expect(seen).toEqual(["upsert"]);
+  });
+
+  it("releases the subscription without emitting if stopped while starting", async () => {
+    let released = false;
+    let resolveList!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      resolveList = resolve;
+    });
+    const paseo = {
+      agents: {
+        list: async () => {
+          await gate;
+          return {
+            entries: [{ agent: snapshot("a", 10) }],
+            subscription: {
+              release: async () => {
+                released = true;
+              },
+            },
+          };
+        },
+        subscribe: () => () => {},
+      },
+    } as unknown as PaseoApi;
+    const seen: string[] = [];
+    const subject = new AgentFeed([(update) => seen.push(update.kind)]);
+
+    const starting = subject.start(paseo);
+    subject.stop();
+    resolveList();
+    await starting;
+    expect(released).toBe(true);
+    expect(seen).toEqual([]);
   });
 });
