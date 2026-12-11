@@ -22,10 +22,9 @@ import {
 } from "./turn-action.ts";
 
 /** The parts of Paseo's agent handle the after-turn compaction path uses. */
-export type AfterTurnCompactionAgent = TurnActionAgent &
-  Pick<PaseoAgentHandle, "current"> & {
-    readonly timeline: Pick<PaseoAgentHandle["timeline"], "refetch">;
-  };
+export type AfterTurnCompactionAgent = TurnActionAgent & {
+  readonly timeline: Pick<PaseoAgentHandle["timeline"], "refetch">;
+};
 
 /** Paseo operations around the agent; `paseoCompactionContext` binds them, tests substitute them. */
 export interface AfterTurnCompactionContext {
@@ -88,26 +87,30 @@ export class AfterTurnCompactor {
     this.#report = report;
   }
 
-  async request(
+  request(
     context: AfterTurnCompactionContext,
     instructions: string,
     signal: AbortSignal,
   ): Promise<AgentToolResult> {
     const { agent } = context;
-    const begun = await beginTurnAction(agent, "compaction");
-    if ("refusal" in begun) return refusal(begun.refusal);
-    const { turnId } = begun;
-    const userMessageAt = agent.current()?.lastUserMessageAt ?? null;
-    await agent.setMetadata(
-      pendingMetadata({ kind: "compact-after-turn", turnId, instructions, userMessageAt }),
-    );
-    if (!(await confirmTurnAction(agent, "compact-after-turn", turnId, signal))) {
-      await this.#work.run(agent.id, () => clearTurnAction(agent, "compact-after-turn"));
-      return refusal(
-        "The turn ended or another action was recorded, so compaction was not scheduled.",
+    return this.#work.run(agent.id, async () => {
+      const begun = await beginTurnAction(agent, "compaction");
+      if ("refusal" in begun) return refusal(begun.refusal);
+      const { turnId } = begun;
+      const userMessageAt = agent.current()?.lastUserMessageAt ?? null;
+      await agent.setMetadata(
+        pendingMetadata({ kind: "compact-after-turn", turnId, instructions, userMessageAt }),
       );
-    }
-    return { text: "Compaction is scheduled and starts when this turn ends. End your turn now." };
+      if (!(await confirmTurnAction(agent, "compact-after-turn", turnId, signal))) {
+        await clearTurnAction(agent, "compact-after-turn");
+        return refusal(
+          "The turn ended or another action was recorded, so compaction was not scheduled.",
+        );
+      }
+      return {
+        text: "Compaction is scheduled and starts when this turn ends. End your turn now.",
+      };
+    });
   }
 
   /**
@@ -133,8 +136,18 @@ export class AfterTurnCompactor {
         return this.#notify(agent, { reason: "messages" });
       }
       finish = compactsAsAutonomousTurn(provider)
-        ? await this.#startAutonomous(context, action.turnId, action.instructions)
-        : await this.#startForeground(context, action.turnId, action.instructions);
+        ? await this.#startAutonomous(
+            context,
+            action.turnId,
+            action.instructions,
+            action.userMessageAt,
+          )
+        : await this.#startForeground(
+            context,
+            action.turnId,
+            action.instructions,
+            action.userMessageAt,
+          );
     });
     await finish?.();
   }
@@ -167,6 +180,7 @@ export class AfterTurnCompactor {
     context: AfterTurnCompactionContext,
     endedTurnId: string,
     instructions: string,
+    userMessageAt: string | null,
   ): Promise<(() => Promise<void>) | undefined> {
     const { agent, provider } = context;
     const carried = dropsCompactionInstructions(provider) ? instructions : undefined;
@@ -186,7 +200,7 @@ export class AfterTurnCompactor {
         canceled.push(this.#promptsOf(agent, end.turnId));
       }
     });
-    const notQuiet = await quietOrCancellation(agent, endedTurnId, context.pause);
+    const notQuiet = await quietOrCancellation(agent, endedTurnId, userMessageAt, context.pause);
     // A plugin that stopped meanwhile could not send the continue message after compaction.
     if (notQuiet !== undefined || this.#work.stopped.aborted) {
       unwatch();
@@ -228,10 +242,11 @@ export class AfterTurnCompactor {
     context: AfterTurnCompactionContext,
     endedTurnId: string,
     instructions: string,
+    userMessageAt: string | null,
   ): Promise<(() => Promise<void>) | undefined> {
     const { agent, provider } = context;
     const carried = dropsCompactionInstructions(provider) ? instructions : undefined;
-    const notQuiet = await quietOrCancellation(agent, endedTurnId, context.pause);
+    const notQuiet = await quietOrCancellation(agent, endedTurnId, userMessageAt, context.pause);
     if (notQuiet !== undefined || this.#work.stopped.aborted) {
       if (notQuiet !== undefined) await this.#notify(agent, notQuiet);
       return undefined;

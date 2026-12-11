@@ -15,7 +15,7 @@ import {
 /** The parts of Paseo's agent handle that every turn action uses. */
 export type TurnActionAgent = Pick<
   PaseoAgentHandle,
-  "id" | "metadata" | "status" | "activeTurn" | "refresh" | "setMetadata" | "send"
+  "id" | "metadata" | "status" | "activeTurn" | "current" | "refresh" | "setMetadata" | "send"
 > & {
   readonly queue: Pick<PaseoAgentHandle["queue"], "list">;
 };
@@ -168,14 +168,17 @@ export function nextTurnTaken(
 
 /**
  * One look at the agent after the turn `endedTurnId`: busy when someone
- * else's message waits or another turn runs, quiet when idle with an empty
- * queue, otherwise still settling.
+ * else's message waits, another turn runs, or user input arrived since
+ * `userMessageAt`; quiet when idle with an empty queue; otherwise still settling.
  */
 export async function lookAfterTurn(
   agent: TurnActionAgent,
   endedTurnId: string,
+  userMessageAt: string | null,
 ): Promise<AgentState> {
   await agent.refresh();
+  const snapshot = agent.current();
+  if (snapshot !== null && (snapshot.lastUserMessageAt ?? null) !== userMessageAt) return "busy";
   const { items } = await agent.queue.list();
   if (nextTurnTaken(agent, items, endedTurnId)) return "busy";
   const quiet =
@@ -190,11 +193,12 @@ export async function lookAfterTurn(
 async function awaitQuiet(
   agent: TurnActionAgent,
   endedTurnId: string,
+  userMessageAt: string | null,
   pause: (ms: number) => Promise<void>,
 ): Promise<"quiet" | "busy" | "timeout"> {
   let quietLooks = 0;
   for (let attempt = 0; attempt < QUIET_ATTEMPTS; attempt += 1) {
-    const state = await lookAfterTurn(agent, endedTurnId);
+    const state = await lookAfterTurn(agent, endedTurnId, userMessageAt);
     if (state === "busy") return state;
     quietLooks = state === "quiet" ? quietLooks + 1 : 0;
     if (quietLooks === 2) return "quiet";
@@ -210,9 +214,10 @@ async function awaitQuiet(
 export async function quietOrCancellation(
   agent: TurnActionAgent,
   endedTurnId: string,
+  userMessageAt: string | null,
   pause: (ms: number) => Promise<void>,
 ): Promise<TurnActionCancellation | undefined> {
-  const quiet = await awaitQuiet(agent, endedTurnId, pause);
+  const quiet = await awaitQuiet(agent, endedTurnId, userMessageAt, pause);
   if (quiet === "quiet") return undefined;
   if (quiet === "busy") return { reason: "messages" };
   return { reason: "failed", error: "the agent did not become idle" };

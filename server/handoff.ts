@@ -32,7 +32,7 @@ import {
 
 /** The parts of Paseo's agent handle a handoff uses on the old agent. */
 export type HandoffAgent = TurnActionAgent &
-  Pick<PaseoAgentHandle, "current" | "archive"> & {
+  Pick<PaseoAgentHandle, "archive"> & {
     readonly queue: Pick<PaseoAgentHandle["queue"], "subscribe">;
   };
 
@@ -130,36 +130,36 @@ export class HandoffCoordinator {
     this.#carry = carry;
   }
 
-  async request(
-    context: HandoffContext,
-    kickoff: string,
-    signal: AbortSignal,
-  ): Promise<AgentToolResult> {
+  request(context: HandoffContext, kickoff: string, signal: AbortSignal): Promise<AgentToolResult> {
     const { agent } = context;
-    const begun = await beginTurnAction(agent, "handoff");
-    if ("refusal" in begun) return refusal(begun.refusal);
-    const { turnId } = begun;
-    if ((await context.countLiveSubagents()) > 0) {
-      return refusal(
-        "Handoff is unavailable while you have subagents that are not archived, because archiving this agent would archive or detach them. Archive finished subagents, let running ones finish, or use compact_session instead.",
-      );
-    }
-    const { items } = await agent.queue.list();
-    if (items.some((item) => !isOwnMessage(item))) {
-      return refusal(
-        "Messages are queued for you, so handoff is unavailable. End your turn to answer them; hand off afterwards if it is still right.",
-      );
-    }
-    const userMessageAt = agent.current()?.lastUserMessageAt ?? null;
-    await agent.setMetadata(pendingMetadata({ kind: "handoff", turnId, kickoff, userMessageAt }));
-    this.#watch(context);
-    if (!(await confirmTurnAction(agent, "handoff", turnId, signal))) {
-      await this.#work.run(agent.id, () => this.#clear(agent));
-      return refusal(
-        "The turn ended or another action was recorded, so the handoff was not scheduled.",
-      );
-    }
-    return { text: "The handoff is scheduled and starts when this turn ends. End your turn now." };
+    return this.#work.run(agent.id, async () => {
+      const begun = await beginTurnAction(agent, "handoff");
+      if ("refusal" in begun) return refusal(begun.refusal);
+      const { turnId } = begun;
+      if ((await context.countLiveSubagents()) > 0) {
+        return refusal(
+          "Handoff is unavailable while you have subagents that are not archived, because archiving this agent would archive or detach them. Archive finished subagents, let running ones finish, or use compact_session instead.",
+        );
+      }
+      const { items } = await agent.queue.list();
+      if (items.some((item) => !isOwnMessage(item))) {
+        return refusal(
+          "Messages are queued for you, so handoff is unavailable. End your turn to answer them; hand off afterwards if it is still right.",
+        );
+      }
+      const userMessageAt = agent.current()?.lastUserMessageAt ?? null;
+      await agent.setMetadata(pendingMetadata({ kind: "handoff", turnId, kickoff, userMessageAt }));
+      this.#watch(context);
+      if (!(await confirmTurnAction(agent, "handoff", turnId, signal))) {
+        await this.#clear(agent);
+        return refusal(
+          "The turn ended or another action was recorded, so the handoff was not scheduled.",
+        );
+      }
+      return {
+        text: "The handoff is scheduled and starts when this turn ends. End your turn now.",
+      };
+    });
   }
 
   /**
@@ -183,7 +183,7 @@ export class HandoffCoordinator {
       if ((agent.current()?.lastUserMessageAt ?? null) !== action.userMessageAt) {
         return this.#notify(agent, { reason: "messages" });
       }
-      await this.#handOff(context, action.turnId, action.kickoff);
+      await this.#handOff(context, action.turnId, action.kickoff, action.userMessageAt);
     });
   }
 
@@ -193,9 +193,14 @@ export class HandoffCoordinator {
     this.#watches.clear();
   }
 
-  async #handOff(context: HandoffContext, turnId: string, kickoff: string): Promise<void> {
+  async #handOff(
+    context: HandoffContext,
+    turnId: string,
+    kickoff: string,
+    userMessageAt: string | null,
+  ): Promise<void> {
     const { agent } = context;
-    const notQuiet = await quietOrCancellation(agent, turnId, context.pause);
+    const notQuiet = await quietOrCancellation(agent, turnId, userMessageAt, context.pause);
     if (notQuiet !== undefined) return this.#notify(agent, notQuiet);
     if ((await context.countLiveSubagents()) > 0) {
       return this.#notify(agent, { reason: "subagents" });
@@ -216,12 +221,7 @@ export class HandoffCoordinator {
       return this.#notify(agent, { reason: "failed", error: describe(error) });
     }
     // A user prompt may have reached the old agent while the successor was created.
-    const recheck = await lookAfterTurn(agent, turnId);
-    if (recheck !== "quiet") {
-      await successor.archive().catch(this.#report);
-      if (recheck === "busy") return this.#notify(agent, { reason: "messages" });
-      return this.#notify(agent, { reason: "failed", error: "the agent did not stay idle" });
-    }
+    if (!(await this.#stillQuiet(agent, successor, turnId, userMessageAt))) return;
     try {
       // The plugin's own message: the session continues, so the turn counter is not reset.
       await successor.send(successorKickoff(agent.id, kickoff), {
@@ -231,11 +231,31 @@ export class HandoffCoordinator {
       await successor.archive().catch(this.#report);
       return this.#notify(agent, { reason: "failed", error: describe(error) });
     }
+    // A user prompt may also have reached the old agent while the kickoff was sent.
+    if (!(await this.#stillQuiet(agent, successor, turnId, userMessageAt))) return;
     try {
       await agent.archive();
     } catch (error) {
       await sendOwn(agent, handoffArchiveFailed(successor.id, describe(error)), "notice");
     }
+  }
+
+  /** Confirms the old agent stayed quiet; otherwise archives the successor and notifies the old agent. */
+  async #stillQuiet(
+    agent: HandoffAgent,
+    successor: Successor,
+    turnId: string,
+    userMessageAt: string | null,
+  ): Promise<boolean> {
+    const recheck = await lookAfterTurn(agent, turnId, userMessageAt);
+    if (recheck === "quiet") return true;
+    await successor.archive().catch(this.#report);
+    const cancellation: HandoffCancellation =
+      recheck === "busy"
+        ? { reason: "messages" }
+        : { reason: "failed", error: "the agent did not stay idle" };
+    await this.#notify(agent, cancellation);
+    return false;
   }
 
   /** Watches the queue while a handoff is pending, so a queued message cancels it ahead of delivery. */

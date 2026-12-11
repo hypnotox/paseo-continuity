@@ -7,6 +7,7 @@ import {
 import { z } from "zod";
 import { COMPACT_TOOL_DESCRIPTION, continueAfterCompaction } from "../shared/guidance.ts";
 import { type AfterTurnCompactor, paseoCompactionContext } from "./after-turn-compaction.ts";
+import type { AgentWork } from "./agent-work.ts";
 import type { PaseoAgentHandle } from "./paseo-types.ts";
 import { OWN_MESSAGE_PREFIX, pendingConflict, pendingMetadata, readPending } from "./pending.ts";
 import { compactsOutOfBand, dropsCompactionInstructions } from "./providers.ts";
@@ -139,7 +140,7 @@ export async function settleCompaction(
 }
 
 /** `compact_session`: queued on most providers, after the turn on Codex and omp. */
-export function compactTool(afterTurn: AfterTurnCompactor) {
+export function compactTool(afterTurn: AfterTurnCompactor, work: AgentWork) {
   return defineAgentTool({
     name: "compact_session",
     title: "Compact session",
@@ -155,7 +156,9 @@ export function compactTool(afterTurn: AfterTurnCompactor) {
       if (compactsOutOfBand(agent.provider)) {
         return afterTurn.request(paseoCompactionContext(paseo, agent), instructions, signal);
       }
-      return requestCompaction(paseo.agents.ref(agent.id), agent.provider, instructions, signal);
+      return work.run(agent.id, () =>
+        requestCompaction(paseo.agents.ref(agent.id), agent.provider, instructions, signal),
+      );
     },
   });
 }

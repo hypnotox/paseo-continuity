@@ -38,6 +38,7 @@ function fakeWorld() {
     }[],
     failCreate: undefined as string | undefined,
     onCreate: undefined as (() => void) | undefined,
+    onSuccessorSend: undefined as (() => void) | undefined,
   });
   const context = {
     agent: base.agent,
@@ -58,6 +59,7 @@ function fakeWorld() {
         send: async (text: string, options?: { messageId?: string }) => {
           successor.sent.push(text);
           successor.messageIds.push(options?.messageId);
+          state.onSuccessorSend?.();
         },
         archive: async () => {
           successor.archived = true;
@@ -125,6 +127,21 @@ describe("HandoffCoordinator.request", () => {
     expect((await coordinator.request(world.context, "second", live())).isError).toBe(true);
     world.state.activeTurn = { turnId: "turn-2", startedAt: null };
     expect((await coordinator.request(world.context, "third", live())).isError).toBeUndefined();
+  });
+
+  it("refuses a simultaneous second request and keeps the first kickoff", async () => {
+    const world = fakeWorld();
+    const coordinator = new HandoffCoordinator(new AgentWork(), report, carry);
+    const [first, second] = await Promise.all([
+      coordinator.request(world.context, "first", live()),
+      coordinator.request(world.context, "second", live()),
+    ]);
+    expect(first.isError).toBeUndefined();
+    expect(second.isError).toBe(true);
+    expect(world.state.metadata["paseo-continuity"]).toMatchObject({
+      kind: "handoff",
+      kickoff: "first",
+    });
   });
 
   it("refuses without a reported turn", async () => {
@@ -280,6 +297,33 @@ describe("HandoffCoordinator.settle", () => {
     expect(world.state.successors[0]?.archived).toBe(true);
     expect(world.state.successors[0]?.sent).toEqual([]);
     expect(world.state.archived).toBe(false);
+  });
+
+  it("archives the successor and keeps the old agent when a prompt starts during kickoff send", async () => {
+    const world = fakeWorld();
+    world.state.onSuccessorSend = () => {
+      world.state.status = "running";
+      world.state.activeTurn = { turnId: "turn-user", startedAt: null };
+    };
+    const coordinator = await requested(world);
+    world.endTurn();
+    await coordinator.settle(world.context, TURN, completed);
+    expect(world.state.successors[0]?.archived).toBe(true);
+    expect(world.state.archived).toBe(false);
+    expect(world.state.queue[0]?.text).toContain("messages reached you");
+  });
+
+  it("archives the successor when a user prompt completed while kickoff was sent", async () => {
+    const world = fakeWorld();
+    world.state.onSuccessorSend = () => {
+      world.state.lastUserMessageAt = "t1";
+    };
+    const coordinator = await requested(world);
+    world.endTurn();
+    await coordinator.settle(world.context, TURN, completed);
+    expect(world.state.successors[0]?.archived).toBe(true);
+    expect(world.state.archived).toBe(false);
+    expect(world.state.queue[0]?.text).toContain("messages reached you");
   });
 
   it("tells the old agent when archiving it fails after the successor took over", async () => {

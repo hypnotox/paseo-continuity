@@ -34,7 +34,7 @@ export default function contribute(server: PluginServerContext) {
     stats.successorMetadata(origin),
   );
   const afterTurnCompactions = new AfterTurnCompactor(work, report);
-  const tools = [compactTool(afterTurnCompactions), handoffTool(handoffs)];
+  const tools = [compactTool(afterTurnCompactions, work), handoffTool(handoffs)];
   const toolNames = tools.map((tool) => tool.name);
 
   // The snapshot does not expose these settings, so a successor can only inherit them from here.

@@ -58,6 +58,20 @@ describe("AfterTurnCompactor.request", () => {
     expect(again.isError).toBe(true);
   });
 
+  it("refuses a simultaneous second request and keeps the first instructions", async () => {
+    const codex = fakeCodex();
+    const [first, second] = await Promise.all([
+      codex.compactor.request(codex.context, "first", live()),
+      codex.compactor.request(codex.context, "second", live()),
+    ]);
+    expect(first.isError).toBeUndefined();
+    expect(second.isError).toBe(true);
+    expect(codex.state.metadata[PENDING]).toMatchObject({
+      kind: "compact-after-turn",
+      instructions: "first",
+    });
+  });
+
   it("refuses when the turn was stopped during the call", async () => {
     const codex = fakeCodex();
     const stop = new AbortController();

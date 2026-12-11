@@ -25,11 +25,14 @@ export class AgentWork {
     return this.#stop.signal;
   }
 
-  /** Runs a task after the agent's earlier tasks; the returned promise carries its failure. */
-  run(agentId: string, task: () => Promise<unknown>): Promise<void> {
+  /** Runs a task after the agent's earlier tasks; the returned promise carries its result or failure. */
+  run<T>(agentId: string, task: () => Promise<T>): Promise<T> {
     const previous = this.#chains.get(agentId) ?? Promise.resolve();
-    const next = previous.then(task).then(() => undefined);
-    const settled = next.catch(() => undefined);
+    const next = previous.then(task);
+    const settled = next.then(
+      () => undefined,
+      () => undefined,
+    );
     this.#chains.set(agentId, settled);
     void settled.then(() => {
       if (this.#chains.get(agentId) === settled) this.#chains.delete(agentId);
