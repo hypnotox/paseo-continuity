@@ -61,30 +61,30 @@ describe("runSensing", () => {
       usage: { usedTokens: 1, windowTokens: 1_000_000, updatedAt: 1 },
     };
     await writeFile(path.join(agents(), "agent-1.json"), JSON.stringify(status));
-    const { result, windows } = run({ PASEO_AGENT_ID: "agent-1" });
+    const { result, windows } = run({ PASEO_AGENT_ID: "agent-1" }, 330_000);
     expect(await result).toContain("compact_session");
     expect(windows).toEqual([1_000_000]);
     const state = await readFile(path.join(agents(), "agent-1.pressure.json"), "utf8");
-    expect(JSON.parse(state)).toMatchObject({ level: "high" });
+    expect(JSON.parse(state)).toMatchObject({ level: "critical" });
   });
 
   it("gives tool advice once the agent has the tools, before Paseo reports usage", async () => {
     await mkdir(agents(), { recursive: true });
     await writeFile(path.join(agents(), "agent-3.json"), JSON.stringify({ agentId: "agent-3" }));
-    const { result, windows } = run({ PASEO_AGENT_ID: "agent-3" });
+    const { result, windows } = run({ PASEO_AGENT_ID: "agent-3" }, 330_000);
     expect(await result).toContain("compact_session");
     expect(windows).toEqual([undefined]);
   });
 
   it("keeps the level per agent before the first status, so it is not repeated", async () => {
-    expect(await run({ PASEO_AGENT_ID: "agent-2" }).result).toContain("/compact");
+    expect(await run({ PASEO_AGENT_ID: "agent-2" }, 330_000).result).toContain("/compact");
     await mkdir(agents(), { recursive: true });
     const status = {
       agentId: "agent-2",
       usage: { usedTokens: 1, windowTokens: 1_000_000, updatedAt: 1 },
     };
     await writeFile(path.join(agents(), "agent-2.json"), JSON.stringify(status));
-    expect(await run({ PASEO_AGENT_ID: "agent-2" }).result).toBeUndefined();
+    expect(await run({ PASEO_AGENT_ID: "agent-2" }, 330_000).result).toBeUndefined();
   });
 });
 

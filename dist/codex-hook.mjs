@@ -267,13 +267,13 @@ ${body}
 // shared/advice.ts
 var ADVICE = {
   low: "Continue normally.",
-  medium: "Do not reduce context for this level alone; preserve important session-only knowledge.",
-  high: "Prepare continuity at a safe checkpoint before further substantial work.",
-  critical: "Reduce context as soon as safely possible."
+  medium: "Continue normally. Preserve important information known only in this session.",
+  high: "Continue working. Save important state for later compaction. Do not compact or hand off solely because pressure is high.",
+  critical: "Reduce context at the next safe checkpoint."
 };
 var ACTIONS = {
   tools: "Use compact_session when the live session must survive. Use handoff_session when replacement is safe and a fresh conversation is preferable.",
-  user: "No context-management tool is available; ask the user to run /compact when reduction is needed."
+  user: "At that checkpoint, ask the user to run /compact."
 };
 function usageFigures(usage) {
   const used = `tokens=~${usage.usedTokens}`;
@@ -282,7 +282,7 @@ function usageFigures(usage) {
   return `${used}; context-limit=~${usage.limitTokens}; used=~${percent}%`;
 }
 function pressureNotice(usage, level, audience) {
-  const advice = level === "low" ? ADVICE.low : `${ADVICE[level]} ${ACTIONS[audience]}`;
+  const advice = level === "critical" ? `${ADVICE[level]} ${ACTIONS[audience]}` : ADVICE[level];
   return insertedContext("pressure", `${usageFigures(usage)}; pressure=${level}. ${advice}`);
 }
 

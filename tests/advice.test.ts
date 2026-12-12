@@ -11,11 +11,31 @@ describe("pressureNotice", () => {
     expect(notice).toContain("pressure=high");
   });
 
-  it("names the tools only when the agent has them", () => {
+  it.each(["medium", "high"] as const)(
+    "encourages continued work at %s without action prompts",
+    (level) => {
+      const usage = { usedTokens: 171_360, limitTokens: 244_800 };
+      const notice = pressureNotice(usage, level, "tools");
+      expect(notice).toBe(pressureNotice(usage, level, "user"));
+      expect(notice).toContain("Continue");
+      expect(notice).not.toMatch(/compact_session|handoff_session|\/compact/);
+    },
+  );
+
+  it("discourages compaction or handoff solely because pressure is high", () => {
+    const notice = pressureNotice({ usedTokens: 171_360, limitTokens: 244_800 }, "high", "tools");
+    expect(notice).toContain("Do not compact or hand off");
+  });
+
+  it("names the available actions at critical pressure", () => {
     const usage = { usedTokens: 260_000, limitTokens: undefined };
-    expect(pressureNotice(usage, "critical", "tools")).toContain("compact_session");
+    const forTools = pressureNotice(usage, "critical", "tools");
+    expect(forTools).toContain("next safe checkpoint");
+    expect(forTools).toContain("compact_session");
+    expect(forTools).toContain("handoff_session");
+    expect(forTools).not.toContain("/compact");
     const forUser = pressureNotice(usage, "critical", "user");
-    expect(forUser).not.toContain("compact_session");
+    expect(forUser).not.toMatch(/compact_session|handoff_session/);
     expect(forUser).toContain("/compact");
     expect(forUser).toContain("context-limit=unknown");
   });

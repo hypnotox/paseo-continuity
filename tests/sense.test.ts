@@ -22,7 +22,7 @@ describe("sense", () => {
     const result = sense(input());
     expect(result.state.level).toBe("high");
     expect(result.notice).toContain("context-limit=~367000");
-    expect(result.notice).toContain("/compact");
+    expect(result.notice).not.toContain("/compact");
   });
 
   it("announces only a change of level", () => {
@@ -52,8 +52,11 @@ describe("sense", () => {
     expect(raised.state.level).toBe("critical");
   });
 
-  it("gives tool advice to an agent with the continuity tools", () => {
-    expect(sense(input({ audience: "tools" })).notice).toContain("compact_session");
+  it("adds action advice when pressure rises from high to critical", () => {
+    const state = sense(input()).state;
+    const critical = { state, status: withUsage({ usedTokens: 330_000 }) };
+    expect(sense(input(critical)).notice).toContain("/compact");
+    expect(sense(input({ ...critical, audience: "tools" })).notice).toContain("compact_session");
   });
 
   it("ignores the status after a compaction until the transcript shows a newer response", () => {

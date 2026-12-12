@@ -37,7 +37,9 @@ A level is reached at a fraction of the context limit, at an absolute token coun
 
 ## Advice
 
-`pressureNotice` (`shared/advice.ts`) formats one line with usage figures, level, and advice wrapped in `<inserted-context source="paseo-continuity/pressure">` tags:
+`pressureNotice` (`shared/advice.ts`) wraps usage figures, level, and advice in `<inserted-context source="paseo-continuity/pressure">` tags. Medium and high notices tell agents to keep working and preserve important information. High pressure alone should never prompt compaction or handoff.
+
+Only critical notices tell agents to reduce context at the next safe checkpoint. The audience determines how to act.
 
 - **`tools` audience:** Names `compact_session` and `handoff_session`.
 - **`user` audience:** For sessions without the Paseo plugin; asks the user to run `/compact`.

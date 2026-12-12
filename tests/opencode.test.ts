@@ -220,14 +220,14 @@ describe("OpenCodeSensing", () => {
     const notice = await subject.beforeModelCall(call());
     expect(notice).toContain("tokens=~7000; context-limit=~136000");
     expect(notice).toContain("pressure=high");
-    expect(notice).toContain("/compact");
+    expect(notice).not.toContain("/compact");
     expect(host.entries.get(ENTRY_KEY)).toBe(notice);
     expect(await subject.beforeModelCall(call())).toBeUndefined();
   });
 
   it("advises the continuity tools when Paseo provides them", async () => {
     const host = fakeHost();
-    host.messages = [step(10, 7_000)];
+    host.messages = [step(10, 9_500)];
     const notice = await sensing(host).beforeModelCall(call({ paseo_compact_session: {} }));
     expect(notice).toContain("compact_session");
   });

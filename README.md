@@ -5,7 +5,7 @@ Keeps coding agents effective across long sessions. As a session's context fills
 Supports **Claude Code**, **Antigravity** (`agy`), **OpenCode**, **Codex**, and **omp**:
 
 - **Inside [Paseo](https://paseo.sh):** One Paseo plugin gives every agent `compact_session` and `handoff_session`, auto-approves them, and publishes context usage. Per-harness sensing injects pressure notices mid-turn.
-- **Outside Paseo:** Sensing integrations still run on their own and tell the agent to ask you to run `/compact` when pressure climbs.
+- **Outside Paseo:** Sensing integrations still run on their own. At critical pressure, they tell the agent to ask you to run `/compact`.
 
 ## Requirements
 
@@ -148,9 +148,9 @@ Sensing inserts a single `<inserted-context source="paseo-continuity/pressure">`
 
 | Level | % of limit | Tokens | Reserve | Advice |
 |---|---|---|---|---|
-| `medium` | 60% | 250k | — | Preserve important session-only knowledge; do not compact yet. |
-| `high` | 70% | 400k | — | Prepare continuity at a safe checkpoint before further substantial work. |
-| `critical` | 85% | 500k | ≤ 32k left | Reduce context as soon as safely possible. |
+| `medium` | 60% | 250k | — | Continue normally. Preserve important information known only in this session. |
+| `high` | 70% | 400k | — | Continue working and save important state. High pressure alone is no reason to compact or hand off. |
+| `critical` | 85% | 500k | ≤ 32k left | Reduce context at the next safe checkpoint. |
 
 The **context limit** is where the harness would auto-compact on its own, or the context window if smaller—so warnings arrive while the agent can still choose its checkpoint. Absolute token limits keep quality and per-call cost bounded on 1M-token windows; `critical`'s reserve leaves room for a handoff briefing on small windows.
 
