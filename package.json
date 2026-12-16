@@ -37,7 +37,7 @@
     "check": "npm run check:ci && claude plugin validate . && agy plugin validate ."
   },
   "devDependencies": {
-    "@biomejs/biome": "*",
+    "@biomejs/biome": "2.6.11",
     "@getpaseo/plugin": "0.20.3",
     "@types/node": "22",
     "@types/react": "~19.2.0",

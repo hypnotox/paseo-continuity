@@ -115,8 +115,7 @@ async function claimTurnAction<K extends TurnAction["kind"]>(
 
 /** A claimed action that may run, or why it must not. */
 export type Settlement<A> =
-  | { readonly action: A }
-  | { readonly cancellation: TurnActionCancellation };
+  { readonly action: A } | { readonly cancellation: TurnActionCancellation };
 
 /**
  * Claims the action of the kind when a turn ends and decides whether it may
