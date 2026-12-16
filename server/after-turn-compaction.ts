@@ -184,18 +184,23 @@ export class AfterTurnCompactor {
   ): Promise<(() => Promise<void>) | undefined> {
     const { agent, provider } = context;
     const carried = dropsCompactionInstructions(provider) ? instructions : undefined;
-    const canceled: Promise<CanceledPrompt[]>[] = [];
+    const canceled: Promise<CanceledPrompt[] | undefined>[] = [];
     let compactionEnded: (end: TurnEnd) => void = () => {};
     const ended = new Promise<TurnEnd>((resolve) => {
       compactionEnded = resolve;
     });
     let sent = false;
+    let userStopped = false;
     // Watch before the last quiet look, so a user turn that starts in the gap is seen ending.
     const unwatch = this.#work.watchTurnEnds(agent.id, (end) => {
       if (!sent) return;
       if (isOutOfBandTurn(end.turnId)) {
         compactionEnded(end);
       } else if (end.outcome.kind === "canceled") {
+        if (end.outcome.reason !== "interrupted") {
+          userStopped = true;
+          return;
+        }
         // Read at once: the canceled turn soon leaves the timeline's tail.
         canceled.push(this.#promptsOf(agent, end.turnId));
       }
@@ -223,9 +228,12 @@ export class AfterTurnCompactor {
         );
         const end = await Promise.race([ended, timeout.then(() => undefined)]);
         // A stop of the compaction turn is the user's; the agent stays put.
-        if (stopped.aborted || end?.outcome.kind === "canceled") return;
-        const prompts = (await Promise.all(canceled)).flat();
-        await sendOwn(agent, continueMessage(carried, prompts), "continue");
+        if (stopped.aborted || userStopped || end?.outcome.kind === "canceled") return;
+        const recovered = await Promise.all(canceled);
+        if (!recovered.every((prompts) => prompts !== undefined)) return;
+        // A Stop can also be reported as "interrupted". Never reopen a held queue.
+        if ((await agent.queue.list()).held || stopped.aborted || userStopped) return;
+        await sendOwn(agent, continueMessage(carried, recovered.flat()), "continue");
       } finally {
         done.abort();
         unwatch();
@@ -258,13 +266,14 @@ export class AfterTurnCompactor {
     };
   }
 
-  /** The user's messages in a turn, read from the timeline; the plugin's own sends are left out. */
+  /** Read interrupted user messages immediately. A hold can disappear on the next prompt. */
   async #promptsOf(
     agent: AfterTurnCompactionAgent,
     turnId: string | null,
-  ): Promise<CanceledPrompt[]> {
-    if (turnId === null) return [];
+  ): Promise<CanceledPrompt[] | undefined> {
     try {
+      if ((await agent.queue.list()).held) return undefined;
+      if (turnId === null) return [];
       const page = await agent.timeline.refetch({
         direction: "tail",
         limit: TIMELINE_TURNS,
@@ -279,7 +288,7 @@ export class AfterTurnCompactor {
       this.#report(
         new Error(`could not read the message of canceled turn ${turnId}`, { cause: error }),
       );
-      return [];
+      return undefined;
     }
   }
 

@@ -213,7 +213,7 @@ Invalid JSON or missing fields are logged to hook stderr and fall back to the de
 - **No handoff with open subagents:** `handoff_session` refuses while non-archived subagents exist (archiving the parent would archive or detach them) and points the agent to `compact_session`.
 - **Pre-existing agents on handoff:** System prompt, MCP servers, and tool policy are captured when an agent is created (`agent.create.before`), so agents created before the plugin was installed hand off without those settings. Captured settings are stored in agent metadata, which is readable through the daemon API (including any credentials in MCP server definitions). Provider options and launch environment are not carried over.
 - **Compaction failures:** Failed compactions still report completed turns on Claude Code and Antigravity, so the post-compaction message is neutral and tells the agent how to recognize if compaction did not run.
-- **Codex race recovery:** If a user prompt starts in the narrow window right as Codex begins `/compact`, its text is re-sent after compaction; attached images cannot be re-sent (the notice tells the agent).
+- **Codex race recovery:** If `/compact` interrupts a user prompt just as it starts, the plugin resends its text after compaction and flags missing images. A visible Stop or held queue suppresses recovery. Paseo can report a Stop as an interruption without a held queue, so in rare cases the plugin may resend a stopped prompt.
 - **No durable state in the plugin:** Tool descriptions instruct the agent to save decisions and progress wherever its project keeps them before compacting or handing off.
 
 ## Development
