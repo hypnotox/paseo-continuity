@@ -510,11 +510,13 @@ function readCodexActivity(records) {
   const responses = /* @__PURE__ */ new Map();
   const compactedRecords = [];
   const completions = [];
+  let latest = Number.NEGATIVE_INFINITY;
   let lastResponse;
   for (const [index, record] of records.entries()) {
     if (!isRecord(record) || !isRecord(record.payload)) continue;
     const at = typeof record.timestamp === "string" ? Date.parse(record.timestamp) : Number.NaN;
     if (Number.isNaN(at)) continue;
+    latest = Math.max(latest, at);
     const { type, payload } = record;
     if (isCompaction(type, payload)) {
       if (lastResponse !== void 0 && responses.get(lastResponse.id) === lastResponse.at) {
@@ -532,7 +534,7 @@ function readCodexActivity(records) {
     lastResponse = { id, at };
   }
   const unreported = compactedRecords.filter(
-    (at) => !completions.some((done) => done >= at && done - at <= COMPACTION_REPORT_WINDOW_MS)
+    (at) => latest - at > COMPACTION_REPORT_WINDOW_MS && !completions.some((done) => done >= at && done - at <= COMPACTION_REPORT_WINDOW_MS)
   );
   return { steps: [...responses.values()], compactions: [...completions, ...unreported] };
 }

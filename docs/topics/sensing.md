@@ -66,7 +66,7 @@ Every integration also counts the agent's model steps (one model response with t
 | Harness | Steps | Compactions |
 |---|---|---|
 | Claude Code | Distinct main-chain response message IDs (first record time); `<synthetic>` responses skipped. `Stop` counts the turn's final response, which no tool hook sees. | `compact_boundary` records |
-| Codex | Distinct `token_usage_record` response IDs, except the compaction call's own record (directly before the compaction marker, with no response item in between). `Stop` counts the final response. | `item_completed` `ContextCompaction` time (stays in the tail after the large `compacted` record leaves it), else the `compacted` record |
+| Codex | Distinct `token_usage_record` response IDs, except the compaction call's own record (directly before the compaction marker, with no response item in between). `Stop` counts the final response. | `item_completed` `ContextCompaction` time. A lone `compacted` record counts only once the rollout advances more than 10 s past it, while it remains in the tail. This avoids counting both markers across hook reads. Pressure still resets immediately. |
 | Antigravity | One per `PreInvocation` run | `CHECKPOINT` steps |
 | OpenCode | One per `context` hook run | The completed `compaction` message leading `session.context()` |
 | `omp` | One per `context` event | `session_compact` event (entry timestamp) |

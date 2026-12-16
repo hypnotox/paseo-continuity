@@ -70,17 +70,20 @@ const COMPACTION_REPORT_WINDOW_MS = 10_000;
  * and its response items. A compaction counts at its small `item_completed`
  * event, which stays in the tail longer than the large `compacted` record,
  * so later reads place it at the same time; a `compacted` record without
- * that event counts at its own time.
+ * that event counts at its own time once the rollout passes the pairing
+ * window. Otherwise a hook between markers would count both timestamps.
  */
 export function readCodexActivity(records: readonly unknown[]): Observed {
   const responses = new Map<string, number>();
   const compactedRecords: number[] = [];
   const completions: number[] = [];
+  let latest = Number.NEGATIVE_INFINITY;
   let lastResponse: { readonly id: string; readonly at: number } | undefined;
   for (const [index, record] of records.entries()) {
     if (!isRecord(record) || !isRecord(record.payload)) continue;
     const at = typeof record.timestamp === "string" ? Date.parse(record.timestamp) : Number.NaN;
     if (Number.isNaN(at)) continue;
+    latest = Math.max(latest, at);
     const { type, payload } = record;
     if (isCompaction(type, payload)) {
       // The response before the compaction with no response item since is the compaction call.
@@ -99,7 +102,9 @@ export function readCodexActivity(records: readonly unknown[]): Observed {
     lastResponse = { id, at };
   }
   const unreported = compactedRecords.filter(
-    (at) => !completions.some((done) => done >= at && done - at <= COMPACTION_REPORT_WINDOW_MS),
+    (at) =>
+      latest - at > COMPACTION_REPORT_WINDOW_MS &&
+      !completions.some((done) => done >= at && done - at <= COMPACTION_REPORT_WINDOW_MS),
   );
   return { steps: [...responses.values()], compactions: [...completions, ...unreported] };
 }

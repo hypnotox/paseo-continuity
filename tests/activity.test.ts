@@ -172,6 +172,19 @@ describe("readCodexActivity", () => {
   it("counts a compaction without a completion event at its record", () => {
     expect(readCodexActivity([compacted(8), item(30_000)]).compactions).toEqual([8]);
   });
+
+  it("counts once when a hook reads between the two markers", () => {
+    let tally = NO_ACTIVITY.compactions;
+    for (const tail of [
+      [compacted(8)],
+      [compacted(8), item(10_008)],
+      [compacted(8), item(10_008), completion(10_008)],
+      [completion(10_008)],
+    ]) {
+      tally = addOccurrences(tally, readCodexActivity(tail).compactions ?? []);
+    }
+    expect(tally).toEqual({ total: 1, recent: [10_008] });
+  });
 });
 
 describe("compaction readers", () => {
