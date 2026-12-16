@@ -21,10 +21,13 @@ export function hookCommand(scriptPath: string): string {
   return `node ${posixQuote(scriptPath)}`;
 }
 
-/** Whether a hook command runs the installed script, raw or POSIX-quoted. */
+/** Only the installer command and its older quoting variants belong to us. */
 export function isSensingCommand(command: string | undefined, scriptPath: string): boolean {
-  if (command === undefined) return false;
-  return command.includes(scriptPath) || command.includes(posixQuote(scriptPath));
+  return (
+    command === hookCommand(scriptPath) ||
+    command === `node ${scriptPath}` ||
+    command === `node "${scriptPath}"`
+  );
 }
 
 type Document = Record<string, unknown>;

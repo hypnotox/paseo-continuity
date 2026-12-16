@@ -1,9 +1,11 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { isRecord } from "../json.ts";
+import { SENSING_EVENTS, type SensingEvent } from "./hooks-file.ts";
 
 /** One hook as Codex's `hooks/list` reports it. */
 export interface ListedHook {
+  readonly event: SensingEvent;
   readonly key: string;
   readonly command: string | undefined;
   readonly currentHash: string;
@@ -38,12 +40,17 @@ export class CodexAppServer {
 
   static async start(env: NodeJS.ProcessEnv): Promise<CodexAppServer> {
     const server = new CodexAppServer(spawn("codex", ["app-server"], { env }));
-    await server.request("initialize", {
-      clientInfo: { name: "paseo-continuity", version: "0" },
-      capabilities: { experimentalApi: true },
-    });
-    server.#process.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "initialized" })}\n`);
-    return server;
+    try {
+      await server.request("initialize", {
+        clientInfo: { name: "paseo-continuity", version: "0" },
+        capabilities: { experimentalApi: true },
+      });
+      server.#process.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "initialized" })}\n`);
+      return server;
+    } catch (error) {
+      server.close();
+      throw error;
+    }
   }
 
   #receive(line: string): void {
@@ -79,19 +86,25 @@ export class CodexAppServer {
     return reply.result;
   }
 
-  /** The user-level hooks Codex sees from `cwd`. */
+  /** Only the two user-level events managed by this installer. */
   async userHooks(cwd: string): Promise<ListedHook[]> {
     const result = await this.request("hooks/list", { cwds: [cwd] });
     const entries = isRecord(result) && Array.isArray(result.data) ? result.data : [];
     return entries.flatMap((entry) => {
       const hooks = isRecord(entry) && Array.isArray(entry.hooks) ? entry.hooks : [];
       return hooks.filter(isRecord).flatMap((hook): ListedHook[] => {
-        const { key, command, currentHash, trustStatus, source } = hook;
+        const { key, command, currentHash, trustStatus, source, eventName } = hook;
+        // hooks/list uses lower camel case for hooks.json event names.
+        const event = SENSING_EVENTS.find(
+          (name) => name.charAt(0).toLowerCase() + name.slice(1) === eventName,
+        );
+        if (event === undefined) return [];
         if (source !== "user" || typeof key !== "string" || typeof currentHash !== "string") {
           return [];
         }
         return [
           {
+            event,
             key,
             command: typeof command === "string" ? command : undefined,
             currentHash,
@@ -126,6 +139,7 @@ export class CodexAppServer {
   }
 
   close(): void {
-    this.#process.kill();
+    // Codex can keep the stdio server alive after SIGTERM while stdin is open.
+    this.#process.stdin.end();
   }
 }

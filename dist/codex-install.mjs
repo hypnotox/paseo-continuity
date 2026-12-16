@@ -16,119 +16,6 @@ function isRecord(value) {
 // sensing/codex/app-server.ts
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-var REQUEST_TIMEOUT_MS = 3e4;
-var CodexAppServer = class _CodexAppServer {
-  #process;
-  #pending = /* @__PURE__ */ new Map();
-  #nextId = 0;
-  #exited;
-  constructor(child) {
-    this.#process = child;
-    createInterface({ input: child.stdout }).on("line", (line) => this.#receive(line));
-    const fail = (error) => {
-      this.#exited = error;
-      for (const resolve of this.#pending.values()) resolve({ error: { message: error.message } });
-      this.#pending.clear();
-    };
-    child.on("error", fail);
-    child.stdin.on("error", fail);
-    child.on("exit", (code) => fail(new Error(`codex app-server exited with code ${code}`)));
-  }
-  static async start(env) {
-    const server = new _CodexAppServer(spawn("codex", ["app-server"], { env }));
-    await server.request("initialize", {
-      clientInfo: { name: "paseo-continuity", version: "0" },
-      capabilities: { experimentalApi: true }
-    });
-    server.#process.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "initialized" })}
-`);
-    return server;
-  }
-  #receive(line) {
-    let message;
-    try {
-      message = JSON.parse(line);
-    } catch {
-      return;
-    }
-    if (!isRecord(message) || typeof message.id !== "number" || "method" in message) return;
-    this.#pending.get(message.id)?.(message);
-    this.#pending.delete(message.id);
-  }
-  async request(method, params) {
-    if (this.#exited !== void 0) throw this.#exited;
-    const id = this.#nextId++;
-    const reply = await new Promise((resolve) => {
-      const timer = setTimeout(
-        () => resolve({ error: { message: "no reply in time" } }),
-        REQUEST_TIMEOUT_MS
-      );
-      this.#pending.set(id, (message) => {
-        clearTimeout(timer);
-        resolve(message);
-      });
-      this.#process.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}
-`);
-    });
-    if (isRecord(reply.error)) {
-      throw new Error(`codex app-server ${method}: ${String(reply.error.message)}`);
-    }
-    return reply.result;
-  }
-  /** The user-level hooks Codex sees from `cwd`. */
-  async userHooks(cwd) {
-    const result = await this.request("hooks/list", { cwds: [cwd] });
-    const entries = isRecord(result) && Array.isArray(result.data) ? result.data : [];
-    return entries.flatMap((entry) => {
-      const hooks = isRecord(entry) && Array.isArray(entry.hooks) ? entry.hooks : [];
-      return hooks.filter(isRecord).flatMap((hook) => {
-        const { key, command, currentHash, trustStatus, source } = hook;
-        if (source !== "user" || typeof key !== "string" || typeof currentHash !== "string") {
-          return [];
-        }
-        return [
-          {
-            key,
-            command: typeof command === "string" ? command : void 0,
-            currentHash,
-            trustStatus: String(trustStatus)
-          }
-        ];
-      });
-    });
-  }
-  /** Records the user's trust in a hook's current definition, as Codex's `/hooks` does. */
-  async trust(hook) {
-    await this.request("config/batchWrite", {
-      edits: [
-        {
-          keyPath: "hooks.state",
-          mergeStrategy: "upsert",
-          value: { [hook.key]: { trusted_hash: hook.currentHash } }
-        }
-      ]
-    });
-  }
-  /** Removes a hook's trust entry. */
-  async forget(key) {
-    const quoted = JSON.stringify(key);
-    await this.request("config/value/write", {
-      keyPath: `hooks.state.${quoted}`,
-      mergeStrategy: "replace",
-      value: null
-    });
-  }
-  close() {
-    this.#process.kill();
-  }
-};
-
-// sensing/codex/config.ts
-import { homedir } from "node:os";
-import path from "node:path";
-function codexHome(env) {
-  return env.CODEX_HOME || path.join(homedir(), ".codex");
-}
 
 // sensing/codex/hooks-file.ts
 function sensingHandler(command) {
@@ -141,8 +28,7 @@ function hookCommand(scriptPath) {
   return `node ${posixQuote(scriptPath)}`;
 }
 function isSensingCommand(command, scriptPath) {
-  if (command === void 0) return false;
-  return command.includes(scriptPath) || command.includes(posixQuote(scriptPath));
+  return command === hookCommand(scriptPath) || command === `node ${scriptPath}` || command === `node "${scriptPath}"`;
 }
 var SENSING_EVENTS = ["PostToolUse", "Stop"];
 function eventGroups(document, event) {
@@ -201,6 +87,131 @@ function withoutSensingHooks(document, scriptPath) {
     });
     return withGroups(current, event, groups);
   }, document);
+}
+
+// sensing/codex/app-server.ts
+var REQUEST_TIMEOUT_MS = 3e4;
+var CodexAppServer = class _CodexAppServer {
+  #process;
+  #pending = /* @__PURE__ */ new Map();
+  #nextId = 0;
+  #exited;
+  constructor(child) {
+    this.#process = child;
+    createInterface({ input: child.stdout }).on("line", (line) => this.#receive(line));
+    const fail = (error) => {
+      this.#exited = error;
+      for (const resolve of this.#pending.values()) resolve({ error: { message: error.message } });
+      this.#pending.clear();
+    };
+    child.on("error", fail);
+    child.stdin.on("error", fail);
+    child.on("exit", (code) => fail(new Error(`codex app-server exited with code ${code}`)));
+  }
+  static async start(env) {
+    const server = new _CodexAppServer(spawn("codex", ["app-server"], { env }));
+    try {
+      await server.request("initialize", {
+        clientInfo: { name: "paseo-continuity", version: "0" },
+        capabilities: { experimentalApi: true }
+      });
+      server.#process.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "initialized" })}
+`);
+      return server;
+    } catch (error) {
+      server.close();
+      throw error;
+    }
+  }
+  #receive(line) {
+    let message;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (!isRecord(message) || typeof message.id !== "number" || "method" in message) return;
+    this.#pending.get(message.id)?.(message);
+    this.#pending.delete(message.id);
+  }
+  async request(method, params) {
+    if (this.#exited !== void 0) throw this.#exited;
+    const id = this.#nextId++;
+    const reply = await new Promise((resolve) => {
+      const timer = setTimeout(
+        () => resolve({ error: { message: "no reply in time" } }),
+        REQUEST_TIMEOUT_MS
+      );
+      this.#pending.set(id, (message) => {
+        clearTimeout(timer);
+        resolve(message);
+      });
+      this.#process.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}
+`);
+    });
+    if (isRecord(reply.error)) {
+      throw new Error(`codex app-server ${method}: ${String(reply.error.message)}`);
+    }
+    return reply.result;
+  }
+  /** Only the two user-level events managed by this installer. */
+  async userHooks(cwd) {
+    const result = await this.request("hooks/list", { cwds: [cwd] });
+    const entries = isRecord(result) && Array.isArray(result.data) ? result.data : [];
+    return entries.flatMap((entry) => {
+      const hooks = isRecord(entry) && Array.isArray(entry.hooks) ? entry.hooks : [];
+      return hooks.filter(isRecord).flatMap((hook) => {
+        const { key, command, currentHash, trustStatus, source, eventName } = hook;
+        const event = SENSING_EVENTS.find(
+          (name) => name.charAt(0).toLowerCase() + name.slice(1) === eventName
+        );
+        if (event === void 0) return [];
+        if (source !== "user" || typeof key !== "string" || typeof currentHash !== "string") {
+          return [];
+        }
+        return [
+          {
+            event,
+            key,
+            command: typeof command === "string" ? command : void 0,
+            currentHash,
+            trustStatus: String(trustStatus)
+          }
+        ];
+      });
+    });
+  }
+  /** Records the user's trust in a hook's current definition, as Codex's `/hooks` does. */
+  async trust(hook) {
+    await this.request("config/batchWrite", {
+      edits: [
+        {
+          keyPath: "hooks.state",
+          mergeStrategy: "upsert",
+          value: { [hook.key]: { trusted_hash: hook.currentHash } }
+        }
+      ]
+    });
+  }
+  /** Removes a hook's trust entry. */
+  async forget(key) {
+    const quoted = JSON.stringify(key);
+    await this.request("config/value/write", {
+      keyPath: `hooks.state.${quoted}`,
+      mergeStrategy: "replace",
+      value: null
+    });
+  }
+  close() {
+    this.#process.stdin.end();
+  }
+};
+
+// sensing/codex/config.ts
+import { homedir } from "node:os";
+import path from "node:path";
+function codexHome(env) {
+  return env.CODEX_HOME || path.join(homedir(), ".codex");
 }
 
 // sensing/codex/install.ts
@@ -278,7 +289,7 @@ async function install(home, assumeYes) {
     const hooks = (await server.userHooks(process.cwd())).filter(
       (listed) => listed.command === command
     );
-    if (hooks.length < SENSING_EVENTS.length) {
+    if (!SENSING_EVENTS.every((event) => hooks.some((hook) => hook.event === event))) {
       throw new Error(
         `the hook script and ${hooksFile} are written, but Codex does not list all ${events} hooks, so they are not trusted; check ${hooksFile} and run this command again`
       );

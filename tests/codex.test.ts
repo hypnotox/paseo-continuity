@@ -165,6 +165,15 @@ describe("hooks.json edits", () => {
     expect(hookCommand("/a b/it's.mjs")).toBe("node '/a b/it'\\''s.mjs'");
   });
 
+  it("preserves other commands mentioning the hook on install and removal", () => {
+    const commands = [`node ${script}.backup`, `echo '${script}'`, `${command} && echo done`];
+    const group = { hooks: commands.map((command) => ({ type: "command", command })) };
+    const original = { hooks: { Stop: [group] } };
+    const installed = withSensingHook(original, script, command, "Stop");
+    expect(installed.position).toEqual({ group: 1, handler: 0 });
+    expect(withoutSensingHooks(installed.document, script)).toEqual(original);
+  });
+
   it("appends the hook after the user's hooks and keeps their positions", () => {
     const document = { description: "mine", hooks: { PostToolUse: [other], Stop: [other] } };
     const installed = withSensingHook(document, script, command, "PostToolUse");

@@ -102,7 +102,7 @@ async function install(home: string, assumeYes: boolean): Promise<void> {
     const hooks = (await server.userHooks(process.cwd())).filter(
       (listed) => listed.command === command,
     );
-    if (hooks.length < SENSING_EVENTS.length) {
+    if (!SENSING_EVENTS.every((event) => hooks.some((hook) => hook.event === event))) {
       throw new Error(
         `the hook script and ${hooksFile} are written, but Codex does not list all ${events} hooks, so they are not trusted; check ${hooksFile} and run this command again`,
       );
