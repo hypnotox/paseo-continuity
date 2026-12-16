@@ -190,15 +190,17 @@ export class AfterTurnCompactor {
       compactionEnded = resolve;
     });
     let sent = false;
-    let userStopped = false;
+    let recovering = false;
+    let canceledByUser = false;
     // Watch before the last quiet look, so a user turn that starts in the gap is seen ending.
     const unwatch = this.#work.watchTurnEnds(agent.id, (end) => {
       if (!sent) return;
       if (isOutOfBandTurn(end.turnId)) {
         compactionEnded(end);
       } else if (end.outcome.kind === "canceled") {
-        if (end.outcome.reason !== "interrupted") {
-          userStopped = true;
+        // Once recovery starts, a new interruption cannot be caused by this compact.
+        if (recovering || end.outcome.reason !== "interrupted") {
+          canceledByUser = true;
           return;
         }
         // Read at once: the canceled turn soon leaves the timeline's tail.
@@ -228,11 +230,12 @@ export class AfterTurnCompactor {
         );
         const end = await Promise.race([ended, timeout.then(() => undefined)]);
         // A stop of the compaction turn is the user's; the agent stays put.
-        if (stopped.aborted || userStopped || end?.outcome.kind === "canceled") return;
+        if (stopped.aborted || canceledByUser || end?.outcome.kind === "canceled") return;
+        recovering = true;
         const recovered = await Promise.all(canceled);
         if (!recovered.every((prompts) => prompts !== undefined)) return;
         // A Stop can also be reported as "interrupted". Never reopen a held queue.
-        if ((await agent.queue.list()).held || stopped.aborted || userStopped) return;
+        if ((await agent.queue.list()).held || stopped.aborted || canceledByUser) return;
         await sendOwn(agent, continueMessage(carried, recovered.flat()), "continue");
       } finally {
         done.abort();

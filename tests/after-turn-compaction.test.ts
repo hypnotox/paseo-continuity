@@ -156,23 +156,29 @@ describe("AfterTurnCompactor.settle (Codex)", () => {
     expect(codex.texts()).toEqual(["/compact"]);
   });
 
-  it("does not resume if stopped while reading the interrupted prompt", async () => {
-    const codex = fakeCodex();
-    await requested(codex);
-    codex.endTurn();
-    const settled = codex.compactor.settle(codex.context, TURN, completed);
-    await drain();
-    const read = codex.agent.timeline.refetch;
-    codex.agent.timeline.refetch = async () => {
+  it.each(["stop", "interrupted"])(
+    "does not resume after a late cancellation during recovery (%s)",
+    async (reason) => {
+      const codex = fakeCodex();
+      await requested(codex);
+      codex.endTurn();
+      const settled = codex.compactor.settle(codex.context, TURN, completed);
       await drain();
-      codex.turnEnds("next-turn", { kind: "canceled", reason: "stop" });
-      return read();
-    };
-    codex.turnEnds("user-turn", { kind: "canceled", reason: "interrupted" });
-    codex.turnEnds(COMPACTION_TURN, completed);
-    await settled;
-    expect(codex.texts()).toEqual(["/compact"]);
-  });
+      const read = codex.agent.timeline.refetch;
+      codex.agent.timeline.refetch = async () => {
+        await drain();
+        codex.agent.queue.list = async () => ({ held: true, items: [] });
+        codex.turnEnds("next-turn", { kind: "canceled", reason });
+        await drain();
+        codex.agent.queue.list = async () => ({ held: false, items: [] });
+        return read();
+      };
+      codex.turnEnds("user-turn", { kind: "canceled", reason: "interrupted" });
+      codex.turnEnds(COMPACTION_TURN, completed);
+      await settled;
+      expect(codex.texts()).toEqual(["/compact"]);
+    },
+  );
 
   it("cancels with a notice after a message the turn end already delivered", async () => {
     const codex = fakeCodex();
