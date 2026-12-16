@@ -39,6 +39,8 @@ Behavior of `/compact <instructions>` through Paseo (established with Paseo 0.19
 | Codex | Calls `thread/compact/start` out of band | No (dropped) | No (cancels active turn; breaks queue) |
 | omp | Calls `runtimeSession.compact(instructions)` out of band | Yes | No (aborts active turn; runs under foreground mutation lock with no turn events) |
 
+Codex still accepts only `threadId` for `thread/compact/start` (0.178.0 generated app-server schema and Paseo 0.21.5 provider source). On Codex and OpenCode the tool requests resume notes, which the plugin delivers only when it sends a continue message.
+
 ### Standard queued path (Claude Code, Antigravity, OpenCode)
 
 - `compact_session` records the pending action (the `/compact` message ID, plus the instructions on OpenCode, which drops them) in plugin metadata under `paseo-continuity`, then queues `/compact <instructions>` tagged with a `paseo-continuity-` message ID (`server/compaction.ts`). Paseo delivers it after the turn ends, behind user messages queued earlier.

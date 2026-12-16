@@ -161,6 +161,8 @@ When the Paseo plugin is active, agents receive two auto-approved tools and brie
 - **`compact_session({ instructions })`** — Runs native compaction once the current turn ends, then sends a continue message so the agent resumes in the same session. If the agent already carried on after compacting in the same turn, as Antigravity often does, no continue message is sent.
 - **`handoff_session({ kickoff })`** — Waits for the turn to end and the agent to go idle, creates a fresh successor in the same workspace and under the same parent (keeping provider, model, mode, thinking level, and captured creation settings), sends the kickoff, and archives the old agent.
 
+At critical pressure, agents should prefer handoff between phases when saved state and a kickoff are enough for a fresh agent. For example, an independent verification pass can start fresh. An investigation that depends on the live session should use compaction. On Codex and OpenCode, the instructions serve as resume notes only if a continue message is sent. They cannot guide the summary.
+
 Every message the plugin or a hook inserts is wrapped in `<inserted-context source="paseo-continuity/…">` tags so the agent can distinguish it from user text.
 
 ### Turn counter

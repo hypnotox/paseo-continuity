@@ -150,7 +150,9 @@ export function compactTool(afterTurn: AfterTurnCompactor, work: AgentWork) {
         .string()
         .trim()
         .min(1)
-        .describe("What the compaction summary must preserve, briefly and concretely"),
+        .describe(
+          "Resume notes on Codex and OpenCode. Elsewhere, what the summary should preserve.",
+        ),
     }),
     execute: ({ instructions }, { agent, paseo, signal }) => {
       if (compactsOutOfBand(agent.provider)) {

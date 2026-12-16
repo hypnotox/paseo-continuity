@@ -41,7 +41,7 @@ A level is reached at a fraction of the context limit, at an absolute token coun
 
 Only critical notices tell agents to reduce context at the next safe checkpoint. The audience determines how to act.
 
-- **`tools` audience:** Names `compact_session` and `handoff_session`.
+- **`tools` audience:** Shares `CONTINUITY_CHOICE` in `shared/advice.ts` with the opening prompt. Prefer handoff between phases when the kickoff and saved state suffice. Compact when the live session matters or unarchived subagents prevent handoff.
 - **`user` audience:** For sessions without the Paseo plugin; asks the user to run `/compact`.
 
 Claude Code, Antigravity, and Codex hooks choose the audience from the presence of the Paseo status file; the OpenCode plugin checks the outgoing request's tool list; the `omp` extension checks `pi.getActiveTools()`.

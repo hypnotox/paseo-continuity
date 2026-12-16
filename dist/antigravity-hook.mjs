@@ -268,11 +268,15 @@ ${body}
 var ADVICE = {
   low: "Continue normally.",
   medium: "Continue normally. Preserve important information known only in this session.",
-  high: "Continue working. Save important state for later compaction. Do not compact or hand off solely because pressure is high.",
+  high: "Continue working. Save important state. Do not compact or hand off solely because pressure is high.",
   critical: "Reduce context at the next safe checkpoint."
 };
+var CONTINUITY_CHOICE = [
+  "Prefer handoff_session at a clean phase boundary when a fresh agent can continue from saved state and a kickoff.",
+  "Use compact_session when work depends on the live session, an ongoing investigation, or unarchived subagents."
+].join(" ");
 var ACTIONS = {
-  tools: "Use compact_session when the live session must survive. Use handoff_session when replacement is safe and a fresh conversation is preferable.",
+  tools: CONTINUITY_CHOICE,
   user: "At that checkpoint, ask the user to run /compact."
 };
 function usageFigures(usage) {

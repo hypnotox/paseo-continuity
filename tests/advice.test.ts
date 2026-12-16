@@ -33,6 +33,8 @@ describe("pressureNotice", () => {
     expect(forTools).toContain("next safe checkpoint");
     expect(forTools).toContain("compact_session");
     expect(forTools).toContain("handoff_session");
+    expect(forTools).toMatch(/prefer handoff_session.*phase/i);
+    expect(forTools).toMatch(/compact_session.*live session/i);
     expect(forTools).not.toContain("/compact");
     const forUser = pressureNotice(usage, "critical", "user");
     expect(forUser).not.toMatch(/compact_session|handoff_session/);
