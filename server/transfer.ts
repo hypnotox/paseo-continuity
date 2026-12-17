@@ -104,6 +104,7 @@ async function currentOwner(paseo: PaseoApi, agentId: string, successorId: strin
 }
 
 interface Peer {
+  cursor: NonNullable<Cursor>;
   id: string;
   sender: { id: string; serverId?: string | undefined };
   text: string;
@@ -123,7 +124,7 @@ async function arrivals(agent: PaseoAgentHandle, boundary: Cursor) {
     if (page.error) throw new Error(page.error);
     if (page.gap || page.staleCursor || page.reset || (!cursor && page.hasOlder))
       return { kind: "unknown" } as const;
-    for (const { item, turnId } of page.entries) {
+    for (const { item, turnId, seqStart } of page.entries) {
       if (item.type === "user_message") return { kind: "human" } as const;
       if (item.type !== "tool_call") continue;
       if (
@@ -133,7 +134,15 @@ async function arrivals(agent: PaseoAgentHandle, boundary: Cursor) {
       ) {
         const id = item.callId.slice(PEER_CALL.length);
         if (!id || !turnId || !item.agentMessage.text.trim()) return { kind: "unknown" } as const;
-        peers.push({ id, sender: item.agentMessage.sender, text: item.agentMessage.text });
+        const epoch = page.endCursor?.epoch;
+        if (!epoch || !Number.isSafeInteger(seqStart) || (cursor && seqStart <= cursor.seq))
+          return { kind: "unknown" } as const;
+        peers.push({
+          cursor: { epoch, seq: seqStart },
+          id,
+          sender: item.agentMessage.sender,
+          text: item.agentMessage.text,
+        });
         turns.add(turnId);
       } else if (
         item.name === "agent_message" ||
@@ -152,19 +161,38 @@ async function arrivals(agent: PaseoAgentHandle, boundary: Cursor) {
 }
 
 /** Preserve native peer provenance. The original ID makes repeated observations idempotent on this recipient. */
-async function forward(paseo: PaseoApi, agentId: string, successorId: string, peers: Peer[]) {
-  const target = await currentOwner(paseo, agentId, successorId);
+async function forward(
+  paseo: PaseoApi,
+  agent: PaseoAgentHandle,
+  marker: Retired,
+  peers: Peer[],
+  signal: AbortSignal,
+) {
+  const target = await currentOwner(paseo, agent.id, marker.successorId);
   if (!target) return false;
   const queue = await target.queue.list();
   if (queue.held) return false;
-  for (const { id, sender, text } of peers) {
-    if (sender.id === target.id || queue.items.some((item) => item.id === id)) continue;
-    await target.send(text, {
-      messageId: id,
-      sourceAgentId: sender.id,
-      ...(sender.serverId ? { sourceAgentServerId: sender.serverId } : {}),
-      activeTurnBehavior: "queue",
-    });
+  const userMessageAt = agent.current()?.lastUserMessageAt ?? null;
+  for (const { cursor, id, sender, text } of peers) {
+    if (signal.aborted) break;
+    if (sender.id !== target.id && !queue.items.some((item) => item.id === id)) {
+      await target.send(text, {
+        messageId: id,
+        sourceAgentId: sender.id,
+        ...(sender.serverId ? { sourceAgentServerId: sender.serverId } : {}),
+        activeTurnBehavior: "queue",
+      });
+    }
+    // A retry can route to a newer agent, where this recipient's receipts do not apply.
+    await agent.setMetadata(
+      transferMetadata({
+        ...marker,
+        cursor,
+        userMessageAt,
+        archived: false,
+        attempts: 0,
+      }),
+    );
   }
   return true;
 }
@@ -212,16 +240,9 @@ async function retire(
     return warn(
       "The original agent received input that could not be identified. Check both agents.",
     );
-  if (arrived.peers.length && !(await forward(paseo, agent.id, marker.successorId, arrived.peers)))
+  if (arrived.peers.length && !(await forward(paseo, agent, marker, arrived.peers, signal)))
     return warn("A peer message could not be forwarded. The original agent remains open.");
   if (signal.aborted) return;
-  if (arrived.peers.length) {
-    // If more messages arrive during forwarding, do not replay this batch to
-    // a different agent after the next handoff.
-    await agent.setMetadata(
-      transferMetadata({ ...marker, cursor: arrived.cursor, archived: false, attempts: 0 }),
-    );
-  }
   // No atomic archive-if-quiet exists. Recheck both the queue and timeline after forwarding.
   if (await countLiveSubagents(paseo, agent.id))
     return warn("The original agent now has an unarchived subagent. Check it before archiving.");

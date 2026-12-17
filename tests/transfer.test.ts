@@ -41,7 +41,9 @@ function fixture() {
   const issued = () => readIssue(old.state.metadata);
   const rows: Row[] = [];
   const read = vi.fn(async (opts: { cursor?: { seq: number } }) => ({
-    entries: rows.slice(opts.cursor?.seq ?? 0),
+    entries: rows
+      .map((row, index) => ({ ...row, seqStart: index + 1, seqEnd: index + 1 }))
+      .slice(opts.cursor?.seq ?? 0),
     endCursor: { epoch: "e", seq: rows.length },
     hasNewer: false,
   }));
@@ -316,6 +318,26 @@ describe("peer messages after transfer", () => {
       expect(old.state.archived || next.state.archived).toBe(false);
       expect(next.state.queue).toEqual([]);
     }
+  });
+
+  it("remembers a forwarded prefix after a partial failure and another handoff", async () => {
+    const { retired, old, next, latest, check, addPeer } = fixture();
+    await retired();
+    addPeer("first");
+    addPeer("second");
+    const send = next.agent.send;
+    next.agent.send = async (text, options) => {
+      if (text === "hello second") throw new Error("offline");
+      await send(text, options);
+    };
+    await expect(check()).rejects.toThrow("offline");
+    const marker = readTransfer(old.state.metadata);
+    if (marker?.phase !== "retired") throw new Error("missing retirement");
+    await next.agent.setMetadata(transferMetadata({ ...marker, successorId: "latest" }));
+    await check();
+    expect(next.state.queue.map((x) => x.text)).toEqual(["hello first"]);
+    expect(latest.state.queue.map((x) => x.text)).toEqual(["hello second"]);
+    expect(old.state.archived).toBe(true);
   });
 
   it("does not resend an already forwarded batch to a newer successor", async () => {
