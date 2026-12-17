@@ -9,6 +9,17 @@ export type Reading = [
 ];
 export type HistoryRow = Reading | [at: number, event: "compaction" | "handoff"];
 
+/** A predecessor contributes only the part of its history before takeover. */
+export interface HistorySegment {
+  readonly fileName: string | null;
+  readonly until: number;
+}
+
+export interface HistorySource {
+  readonly previous: readonly HistorySegment[];
+  readonly current: string | null;
+}
+
 export const HISTORY_DIRECTORY = [".cache", "paseo-continuity", "history"] as const;
 
 /** History and counts have the same validated agent or OpenCode session key. */

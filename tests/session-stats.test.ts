@@ -374,6 +374,104 @@ describe("SessionStatsTracker", () => {
     expect(metadata.get("new")?.[STATS_KEY]).toMatchObject({ owner: "new" });
   });
 
+  it("keeps context sources across OpenCode handoffs, including a late session ID", async () => {
+    const tracker = new SessionStatsTracker(fakeCounts().source, (e) => expect.fail(String(e)));
+    tracker.start(fakePaseo().paseo);
+    const old = { id: "old", provider: "opencode", persistence: { sessionId: "ses_1" } };
+    tracker.apply(upsert(old));
+    const first = await tracker.successorMetadata(hookAgent("old", old));
+    const next = {
+      id: "next",
+      provider: "opencode",
+      metadata: { ...first, "paseo-continuity.predecessor": "old" },
+    };
+    const seen: unknown[] = [];
+    tracker.subscribe("next", (_view, source) => seen.push(source));
+    tracker.apply(upsert(next));
+    await settle();
+    tracker.apply(upsert({ ...next, persistence: { sessionId: "ses_2" } }));
+    await settle();
+    const before = { fileName: "opencode-ses_1.jsonl", until: expect.any(Number) };
+    expect(seen).toEqual([
+      { previous: [before], current: null },
+      { previous: [before], current: "opencode-ses_2.jsonl" },
+    ]);
+    const second = await tracker.successorMetadata(hookAgent("next", next));
+    expect(second[STATS_KEY]).toMatchObject({
+      history: [before, { fileName: "opencode-ses_2.jsonl", until: expect.any(Number) }],
+    });
+    expect(statsOf("fork", undefined, second[STATS_KEY]).history).toBeUndefined();
+  });
+
+  it("shows a pending action or delivery issue even before sensing starts without disclosing notes", async () => {
+    const tracker = new SessionStatsTracker(fakeCounts().source, (e) => expect.fail(String(e)));
+    tracker.start(fakePaseo().paseo);
+    const views: StatsView[] = [];
+    tracker.subscribe("a", (view) => views.push(view));
+    tracker.apply(
+      upsert({
+        id: "a",
+        metadata: {
+          "paseo-continuity": {
+            kind: "compact",
+            messageId: "secret-id",
+            startedAt: 1,
+            afterCompactMessage: "private notes",
+          },
+        },
+      }),
+    );
+    await settle();
+    expect(views.at(-1)).toMatchObject({
+      operation: "Compaction requested",
+      countsUnavailable: true,
+    });
+    tracker.apply(
+      upsert({
+        id: "a",
+        metadata: { "paseo-continuity.issue": { id: "secret-id", message: "Check this queue." } },
+      }),
+    );
+    await settle();
+    expect(views.at(-1)).toMatchObject({ problem: "Check this queue." });
+    expect(JSON.stringify(views)).not.toMatch(/secret|private/);
+    tracker.apply(upsert({ id: "a" }));
+    await settle();
+    expect(views.at(-1)?.problem).toBeUndefined();
+    expect(views.at(-1)?.operation).toBeUndefined();
+  });
+
+  it("labels the raw Paseo window separately until sensing supplies counts", async () => {
+    const files = fakeCounts();
+    const tracker = new SessionStatsTracker(files.source, (e) => expect.fail(String(e)));
+    tracker.start(fakePaseo().paseo);
+    const views: StatsView[] = [];
+    tracker.subscribe("a", (view) => views.push(view));
+    tracker.apply(
+      upsert({
+        id: "a",
+        lastUsage: { contextWindowUsedTokens: 81000, contextWindowMaxTokens: 200000 },
+      }),
+    );
+    await settle();
+    expect(views.at(-1)).toMatchObject({
+      countsUnavailable: true,
+      window: { usedTokens: 81000, maxTokens: 200000 },
+    });
+    files.write("a.json", counts([5]));
+    await settle();
+    expect(views.at(-1)?.session.steps).toBe(1);
+    expect(views.at(-1)?.window).toBeUndefined();
+  });
+
+  it("drops unsafe source names without losing valid counts", () => {
+    const saved = {
+      ...statsMetadata(freshStats("a")),
+      history: [{ fileName: "../private.jsonl", until: 100 }],
+    };
+    expect(statsOf("a", undefined, saved)).toEqual(freshStats("a"));
+  });
+
   it("removes an archived agent's counts", async () => {
     const files = fakeCounts({ "a.json": counts([10]) });
     const tracker = new SessionStatsTracker(files.source, (error) => expect.fail(String(error)));

@@ -11,12 +11,14 @@ import type { PaseoApi } from "./server/paseo-types.ts";
 import { readPending } from "./server/pending.ts";
 import { ownToolApproval } from "./server/permissions.ts";
 import { ActionRecovery } from "./server/recovery.ts";
+import { followHistory } from "./server/session-history.ts";
 import { SessionStatsTracker } from "./server/session-stats.ts";
 import { StatusPublisher } from "./server/status-publisher.ts";
 import { StatusStore } from "./server/status-store.ts";
 import { readTransfer } from "./server/transfer.ts";
 import { retiredGuidance, systemGuidance } from "./shared/guidance.ts";
-import { sessionStatsSubscription } from "./shared/stats-contract.ts";
+import type { HistorySource } from "./shared/history.ts";
+import { sessionHistorySubscription, sessionStatsSubscription } from "./shared/stats-contract.ts";
 
 const report = (error: unknown) => console.error("paseo-continuity:", error);
 
@@ -95,6 +97,27 @@ export default function contribute(server: PluginServerContext) {
     });
     if (signal.aborted) release();
     else signal.addEventListener("abort", release, { once: true });
+  });
+
+  server.handle(sessionHistorySubscription, ({ agentId }, { paseo, push, signal }) => {
+    if (signal.aborted) return;
+    begin(paseo);
+    let current: HistorySource | undefined;
+    let close: (() => void) | undefined;
+    const release = stats.subscribe(agentId, (_view, source) => {
+      if (current === source) return;
+      close?.();
+      current = source;
+      close = followHistory(source, push, report);
+    });
+    signal.addEventListener(
+      "abort",
+      () => {
+        release();
+        close?.();
+      },
+      { once: true },
+    );
   });
 
   server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {

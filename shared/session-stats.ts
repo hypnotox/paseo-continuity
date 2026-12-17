@@ -1,4 +1,5 @@
 import { type ActivityCounts, countAfter, type Tally } from "./activity.ts";
+import type { HistorySegment } from "./history.ts";
 
 /** Model steps, compactions, and handoffs over some stretch of a session. */
 export interface Counts {
@@ -11,6 +12,10 @@ export interface Counts {
 export interface StatsView {
   readonly sinceInput: Counts;
   readonly session: Counts;
+  readonly operation?: string | undefined;
+  readonly problem?: string | undefined;
+  readonly countsUnavailable?: true | undefined;
+  readonly window?: { usedTokens: number; maxTokens: number | null } | undefined;
 }
 
 export const NO_COUNTS: Counts = { steps: 0, compactions: 0, handoffs: 0 };
@@ -38,6 +43,7 @@ export interface SessionStats {
   readonly carriedSession: Counts;
   readonly carriedSinceInput: Counts;
   readonly input: InputMark | undefined;
+  readonly history?: readonly HistorySegment[];
 }
 
 /** The metadata key under which the plugin keeps an agent's session statistics. */
@@ -189,6 +195,22 @@ function parseInput(value: unknown): InputMark | undefined | null {
   return { at: value.at, steps: optional(value.steps), compactions: optional(value.compactions) };
 }
 
+function parseHistory(value: unknown): HistorySegment[] {
+  if (!Array.isArray(value)) return [];
+  const segments: HistorySegment[] = [];
+  for (const entry of value) {
+    if (!isObject(entry) || !isCount(entry.until)) continue;
+    const { fileName, until } = entry;
+    if (
+      fileName !== null &&
+      (typeof fileName !== "string" || !/^[A-Za-z0-9_-]{1,137}\.jsonl$/.test(fileName))
+    )
+      continue;
+    segments.push({ fileName, until });
+  }
+  return segments;
+}
+
 function parseStats(value: unknown): SessionStats | undefined {
   if (!isObject(value) || typeof value.owner !== "string") return undefined;
   const carriedSession = parseCounts(value.carriedSession);
@@ -197,7 +219,14 @@ function parseStats(value: unknown): SessionStats | undefined {
   if (carriedSession === undefined || carriedSinceInput === undefined || input === null) {
     return undefined;
   }
-  return { owner: value.owner, carriedSession, carriedSinceInput, input };
+  const history = parseHistory(value.history);
+  return {
+    owner: value.owner,
+    carriedSession,
+    carriedSinceInput,
+    input,
+    ...(history.length ? { history } : {}),
+  };
 }
 
 /** The stats as metadata JSON; absent input totals are left out. */
@@ -205,6 +234,7 @@ export function statsMetadata(stats: SessionStats): Record<string, unknown> {
   const { input } = stats;
   return {
     owner: stats.owner,
+    ...(stats.history?.length ? { history: stats.history } : {}),
     carriedSession: stats.carriedSession,
     carriedSinceInput: stats.carriedSinceInput,
     input:

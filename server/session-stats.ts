@@ -1,5 +1,6 @@
 import type { PluginHookAgent } from "@getpaseo/plugin/server";
 import { type ActivityCounts, countsFileName } from "../shared/activity.ts";
+import { type HistorySource, historyFileName } from "../shared/history.ts";
 import {
   type SessionStats,
   STATS_KEY,
@@ -12,11 +13,13 @@ import {
   withInputTotals,
 } from "../shared/session-stats.ts";
 import type { CountsSource } from "./counts-store.ts";
+import { readIssue } from "./notifications.ts";
 import type { JsonValue, PaseoAgent, PaseoAgentUpdate, PaseoApi } from "./paseo-types.ts";
-import { PREDECESSOR_KEY } from "./pending.ts";
+import { PREDECESSOR_KEY, readPending } from "./pending.ts";
+import { readTransfer } from "./transfer.ts";
 import { inputTime } from "./turn-input.ts";
 
-type ViewListener = (view: StatsView) => void;
+type ViewListener = (view: StatsView, source: HistorySource) => void;
 
 interface Tracked {
   /** The counts file, unknown until Paseo reports an OpenCode agent's session. */
@@ -24,10 +27,13 @@ interface Tracked {
   /** Last successful read, also used during a transient read failure. */
   counts?: ActivityCounts;
   stats: SessionStats;
+  source: HistorySource;
+  activity: Pick<StatsView, "operation" | "problem" | "window">;
 }
 
 type AgentFacts = Pick<PaseoAgent, "id" | "provider" | "metadata"> & {
   readonly persistence?: PaseoAgent["persistence"];
+  readonly lastUsage?: PaseoAgent["lastUsage"];
 };
 
 /**
@@ -45,13 +51,56 @@ function predecessorOf(metadata: Readonly<Record<string, JsonValue>> | null | un
   return typeof value === "string" ? value : undefined;
 }
 
+function activityOf(agent: AgentFacts): Tracked["activity"] {
+  const { metadata, lastUsage } = agent;
+  const transfer = readTransfer(metadata);
+  const pending = readPending(metadata);
+  const problem = readIssue(metadata)?.message;
+  let operation: string | undefined;
+  if (transfer)
+    operation = transfer.phase === "starting" ? "Starting the successor" : "Handoff complete";
+  else if (pending) {
+    switch (pending.kind) {
+      case "compact":
+        operation = "Compaction requested";
+        break;
+      case "compact-after-turn":
+        operation = "Compaction scheduled";
+        break;
+      case "compacting":
+        operation = "Compacting session";
+        break;
+      case "resume":
+        operation = "Checking resume delivery";
+        break;
+      case "handoff":
+        operation = "Handoff scheduled";
+        break;
+    }
+  }
+  const usedTokens = lastUsage?.contextWindowUsedTokens;
+  const maxTokens = lastUsage?.contextWindowMaxTokens;
+  return {
+    ...(operation ? { operation } : {}),
+    ...(problem ? { problem } : {}),
+    ...(usedTokens !== undefined && usedTokens >= 0
+      ? { window: { usedTokens, maxTokens: maxTokens && maxTokens > 0 ? maxTokens : null } }
+      : {}),
+  };
+}
+
 function trackedOf(agent: AgentFacts): { tracked: Tracked; unsaved: boolean } {
   const saved = agent.metadata?.[STATS_KEY];
   const stats = statsOf(agent.id, predecessorOf(agent.metadata), saved);
   // A successor adopting its predecessor's stats, or a fork dropping copied ones.
   const unsaved =
     saved !== undefined && JSON.stringify(statsMetadata(stats)) !== JSON.stringify(saved);
-  return { tracked: { fileName: countsFileOf(agent), stats }, unsaved };
+  const fileName = countsFileOf(agent);
+  const source = {
+    previous: stats.history ?? [],
+    current: fileName ? historyFileName(fileName) : null,
+  };
+  return { tracked: { fileName, stats, source, activity: activityOf(agent) }, unsaved };
 }
 
 /**
@@ -102,10 +151,13 @@ export class SessionStatsTracker {
     const known = this.#agents.get(agent.id);
     if (known !== undefined) {
       const fileName = countsFileOf(agent);
-      if (fileName === undefined || fileName === known.fileName) return;
-      known.fileName = fileName;
-      delete known.counts;
-      this.#refresh(agent.id);
+      known.activity = activityOf(agent);
+      if (fileName !== undefined && fileName !== known.fileName) {
+        known.fileName = fileName;
+        known.source = { ...known.source, current: historyFileName(fileName) };
+        delete known.counts;
+        this.#refresh(agent.id);
+      } else if (this.#listeners.has(agent.id)) this.#publish(agent.id, known);
       return;
     }
     const { tracked, unsaved } = trackedOf(agent);
@@ -145,7 +197,13 @@ export class SessionStatsTracker {
     let metadata: Record<string, JsonValue> = {};
     return this.#run(agent.id, async () => {
       const view = (await this.#update(agent.id)) ?? viewOf(tracked.stats, undefined);
-      metadata = { [STATS_KEY]: statsMetadata(successorStats(agent.id, view)) as JsonValue };
+      const history = [
+        ...tracked.source.previous,
+        { fileName: tracked.source.current, until: Date.now() },
+      ];
+      metadata = {
+        [STATS_KEY]: statsMetadata({ ...successorStats(agent.id, view), history }) as JsonValue,
+      };
     }).then(() => metadata);
   }
 
@@ -192,16 +250,33 @@ export class SessionStatsTracker {
     const tracked = this.#agents.get(agentId);
     if (tracked === undefined) return;
     await this.#read(agentId, tracked);
-    // A fresh successor has carried counts to show even before its first step.
-    if (tracked.counts === undefined && tracked.stats.carriedSession.handoffs === 0) return;
-    const view = viewOf(tracked.stats, tracked.counts);
+    return this.#publish(agentId, tracked);
+  }
+
+  /** A change of action or usage does not require rereading the counts file. */
+  #publish(agentId: string, tracked: Tracked): StatsView | undefined {
     const listeners = this.#listeners.get(agentId);
+    const unavailable = !tracked.counts && !tracked.stats.carriedSession.handoffs;
+    const { window, ...activity } = tracked.activity;
+    if (
+      unavailable &&
+      !window &&
+      !activity.operation &&
+      !activity.problem &&
+      !Array.from(listeners?.values() ?? []).some(Boolean)
+    )
+      return;
+    const view: StatsView = {
+      ...viewOf(tracked.stats, tracked.counts),
+      ...activity,
+      ...(unavailable ? { countsUnavailable: true, ...(window ? { window } : {}) } : {}),
+    };
     if (listeners === undefined) return view;
-    const shown = JSON.stringify(view);
+    const shown = JSON.stringify([view, tracked.fileName]);
     for (const [listener, seen] of listeners) {
       if (seen === shown) continue;
       listeners.set(listener, shown);
-      listener(view);
+      listener(view, tracked.source);
     }
     return view;
   }

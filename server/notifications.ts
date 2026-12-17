@@ -11,7 +11,8 @@ const issueSchema = z.object({
 type IssueAgent = Pick<PaseoAgentHandle, "id" | "metadata" | "setMetadata">;
 
 export function readIssue(metadata: IssueAgent["metadata"] | undefined) {
-  return issueSchema.safeParse(metadata?.[ISSUE_KEY]).data;
+  const value = metadata?.[ISSUE_KEY];
+  return value == null ? undefined : issueSchema.safeParse(value).data;
 }
 
 export const clearIssue = { [ISSUE_KEY]: null };
