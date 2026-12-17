@@ -215,6 +215,79 @@ describe("action recovery on an agent snapshot", () => {
     expect(attempts).toHaveBeenCalledTimes(1);
     expect(agent.metadata).toEqual({});
   });
+  it("latches Stop while an inferred completion saves the notes", async () => {
+    const { agent, monitor, api, record, observe, state, advance } = fixture();
+    await record("compacting");
+    state.timeline.push({ turnId: undefined, text: "/compact", messageId: "command" });
+    const save = agent.setMetadata;
+    let stopped = false;
+    agent.setMetadata = async (patch) => {
+      await save(patch);
+      if (!stopped && readPending(agent.metadata)?.kind === "resume") {
+        stopped = true;
+        void monitor.turnCanceled(api, agent.id, "autonomous-1", "stop");
+      }
+    };
+    observe();
+    await advance(20);
+    expect(stopped).toBe(true);
+    expect(state.queue).toEqual([]);
+    expect(readPending(agent.metadata)).toBeUndefined();
+  });
+
+  it("remembers a Stop across a failed cleanup read", async () => {
+    const { agent, monitor, api, record, state, advance } = fixture();
+    await record("compacting");
+    state.timeline.push({ turnId: undefined, text: "/compact", messageId: "command" });
+    vi.spyOn(agent, "refresh").mockRejectedValueOnce(new Error("lost reply"));
+    await monitor.turnCanceled(api, agent.id, "autonomous-1", "stop").catch(() => {});
+    await advance(15);
+    expect(state.queue).toEqual([]);
+    expect(readPending(agent.metadata)).toBeUndefined();
+  });
+
+  it("recovers a user interruption that arrives after restart", async () => {
+    const { agent, monitor, api, record, state, advance } = fixture();
+    await record("compacting");
+    state.timeline.push(
+      { turnId: "gap", text: "user prompt" },
+      { turnId: undefined, text: "/compact", messageId: "command" },
+    );
+    await monitor.turnCanceled(api, agent.id, "gap", "interrupted");
+    await advance(15);
+    expect(state.queue[0]?.text).toContain("user prompt");
+  });
+
+  it("retains a held receipt even across Stop after a lost response", async () => {
+    const { agent, monitor, api, ref, state, advance } = fixture();
+    const send = agent.send;
+    agent.send = async (text, options) => {
+      await send(text, options);
+      throw new Error("lost");
+    };
+    await queueContinuation(ref, "notes");
+    const list = agent.queue.list;
+    agent.queue.list = async () => ({ ...(await list()), held: true });
+    await monitor.turnCanceled(api, agent.id, "turn1", "stop");
+    await advance(10);
+    expect(readPending(agent.metadata)).toMatchObject({
+      kind: "resume",
+      delivery: { accepted: true },
+    });
+    expect(state.queue).toHaveLength(1);
+  });
+
+  it("retries a rate-limited warning independently of the timeline outage", async () => {
+    const { agent, ref, observe, advance, send } = fixture();
+    send.mockResolvedValueOnce({ status: "rate_limited" });
+    vi.spyOn(agent, "send").mockRejectedValue(new Error("lost reply"));
+    await queueContinuation(ref, "notes");
+    vi.spyOn(agent.timeline, "refetch").mockRejectedValue(new Error("timeline outage"));
+    observe();
+    await advance(120);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
   it("cancels its timers on shutdown", async () => {
     const { record, observe, advance, state, work } = fixture();
     await record("compacting");

@@ -6,7 +6,7 @@ import {
   type TurnActionCancellation,
 } from "../shared/guidance.ts";
 import type { AgentWork, TurnEnd } from "./agent-work.ts";
-import { queueContinuation, resumeText } from "./continuation.ts";
+import { queueContinuation, rememberInterruption, resumeText } from "./continuation.ts";
 import { type DeliveryAgent, findUserMessage } from "./delivery.ts";
 import type { PaseoApi } from "./paseo-types.ts";
 import { OWN_MESSAGE_PREFIX, type PendingAction, pendingMetadata, readPending } from "./pending.ts";
@@ -305,20 +305,22 @@ export class AfterTurnCompactor {
 
   /** Capture the hold immediately, then keep the interrupted turn ID across restarts. */
   async #recordInterruption(agent: AfterTurnCompactionAgent, turnId: string | null) {
-    if ((await agent.queue.list()).held) return "held";
-    if (turnId === null) return "recorded";
-    await this.#work.run(agent.id, async () => {
-      await agent.refresh();
-      const pending = readPending(agent.metadata);
-      if (pending?.kind !== "compacting") return;
-      const interrupted = pending.interrupted ?? [];
-      if (!interrupted.includes(turnId)) {
-        await agent.setMetadata(
-          pendingMetadata({ ...pending, interrupted: [...interrupted, turnId] }),
-        );
-      }
-    });
-    return "recorded";
+    // Do not lose the ID just because the queue RPC failed.
+    const holding = agent.queue
+      .list()
+      .catch(() => agent.queue.list())
+      .then(
+        (result) => result.held,
+        () => undefined,
+      );
+    if (turnId !== null)
+      await this.#work.run(agent.id, async () => {
+        await agent.refresh();
+        await rememberInterruption(agent, turnId);
+      });
+    const held = await holding;
+    if (held === undefined) throw new Error("Could not verify the queue at interruption");
+    return held ? "held" : "recorded";
   }
 
   #notify(agent: TurnActionAgent, cancellation: TurnActionCancellation): Promise<void> {

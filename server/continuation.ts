@@ -8,9 +8,21 @@ import {
 } from "./delivery.ts";
 import { clearIssue } from "./notifications.ts";
 import type { PaseoAgentHandle } from "./paseo-types.ts";
-import { OWN_MESSAGE_PREFIX, type PendingAction, pendingMetadata } from "./pending.ts";
+import { OWN_MESSAGE_PREFIX, type PendingAction, pendingMetadata, readPending } from "./pending.ts";
 
 type ResumeAgent = DeliveryAgent & Pick<PaseoAgentHandle, "setMetadata">;
+
+export async function rememberInterruption(
+  agent: Pick<PaseoAgentHandle, "metadata" | "setMetadata">,
+  turnId: string,
+) {
+  const pending = readPending(agent.metadata);
+  if (pending?.kind !== "compacting") return;
+  const interrupted = pending.interrupted ?? [];
+  if (!interrupted.includes(turnId)) {
+    await agent.setMetadata(pendingMetadata({ ...pending, interrupted: [...interrupted, turnId] }));
+  }
+}
 
 /** Rebuild the same Codex recovery message even if the plugin restarted during compaction. */
 export async function resumeText(

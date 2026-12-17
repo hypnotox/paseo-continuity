@@ -339,6 +339,25 @@ describe("AfterTurnCompactor.settle (Codex)", () => {
     expect(codex.state.metadata[PENDING]).toBeUndefined();
   });
 
+  it("preserves interrupted text after a transient queue lookup error", async () => {
+    const codex = fakeCodex();
+    await requested(codex);
+    codex.endTurn();
+    const settled = codex.compactor.settle(codex.context, TURN, completed);
+    await drain();
+    codex.state.timeline = [{ turnId: "gap", text: "recover this input" }];
+    const list = codex.agent.queue.list;
+    let attempts = 0;
+    codex.agent.queue.list = async () => {
+      if (!attempts++) throw new Error("offline");
+      return list();
+    };
+    codex.turnEnds("gap", { kind: "canceled", reason: "interrupted" });
+    codex.turnEnds(COMPACTION_TURN, completed);
+    await settled;
+    expect(codex.texts()[1]).toContain("recover this input");
+  });
+
   it("saves an interrupted turn ID across restart and retries a transient read error", async () => {
     const codex = fakeCodex();
     await requested(codex);

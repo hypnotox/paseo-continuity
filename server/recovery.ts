@@ -1,7 +1,12 @@
 import type { PluginNotifications } from "@getpaseo/plugin/server";
 
 import type { AgentWork } from "./agent-work.ts";
-import { checkContinuation, queueContinuation, resumeText } from "./continuation.ts";
+import {
+  checkContinuation,
+  queueContinuation,
+  rememberInterruption,
+  resumeText,
+} from "./continuation.ts";
 import { findUserMessage } from "./delivery.ts";
 import { alertUser, retryAlert } from "./notifications.ts";
 import type { PaseoAgentHandle, PaseoApi } from "./paseo-types.ts";
@@ -23,6 +28,8 @@ interface Check {
   timer?: ReturnType<typeof setTimeout>;
   idleCommand?: string;
   errors: number;
+  stopped: boolean;
+  interruptions: Set<string>;
 }
 
 /**
@@ -64,26 +71,48 @@ export class ActionRecovery {
     turnId: string | null,
     reason: string | undefined,
   ) {
-    if (
-      this.#finishing(agentId) ||
-      (!turnId?.startsWith("autonomous-") && reason === "interrupted")
-    )
-      return;
+    if (this.#finishing(agentId)) return;
+    this.watch(paseo, agentId);
+    const check = this.#checks.get(agentId);
+    if (!check) return;
+    // Latch the event before queueing cleanup behind an in-flight metadata write.
+    if (reason === "interrupted" && turnId && !turnId.startsWith("autonomous-"))
+      check.interruptions.add(turnId);
+    else check.stopped = true;
     await this.#work.run(agentId, async () => {
       const agent = paseo.agents.ref(agentId);
       await agent.refresh();
-      const pending = readPending(agent.metadata);
-      if (
-        pending?.kind === "compacting" ||
-        (pending?.kind === "resume" && !pending.delivery.accepted)
-      )
-        await agent.setMetadata(pendingMetadata(null));
+      await this.#applyCancellation(agent, check);
     });
+  }
+
+  async #applyCancellation(agent: PaseoAgentHandle, check: Check) {
+    const pending = readPending(agent.metadata);
+    if (check.stopped) {
+      if (pending?.kind === "resume") {
+        const { delivery } = pending;
+        const queued = (await agent.queue.list()).items.some(
+          (item) => item.id === delivery.messageId,
+        );
+        if (queued)
+          await agent.setMetadata(
+            pendingMetadata({ kind: "resume", delivery: { ...delivery, accepted: true } }),
+          );
+        else await agent.setMetadata(pendingMetadata(null));
+      } else if (pending?.kind === "compacting") await agent.setMetadata(pendingMetadata(null));
+      check.stopped = false;
+    } else if (pending?.kind === "compacting") {
+      for (const id of check.interruptions) {
+        await rememberInterruption(agent, id);
+        await agent.refresh();
+      }
+    }
+    check.interruptions.clear();
   }
 
   watch(paseo: PaseoApi, agentId: string): void {
     if (this.#work.stopped.aborted || this.#checks.has(agentId)) return;
-    const check: Check = { errors: 0 };
+    const check: Check = { errors: 0, stopped: false, interruptions: new Set() };
     this.#checks.set(agentId, check);
     const tick = async () => {
       if (this.#work.stopped.aborted) return;
@@ -96,12 +125,15 @@ export class ActionRecovery {
         this.#report(error);
         if (++check.errors < 3) delay = 3000;
         else
-          await alertUser(
+          delay = await alertUser(
             agent,
             this.#notifications,
             "check-failed",
             "Paseo could not verify the continuity action. Check the queue and transcript.",
-          ).catch(this.#report);
+          ).catch((error) => {
+            this.#report(error);
+            return undefined;
+          });
       }
       if (delay === undefined || this.#work.stopped.aborted) this.#checks.delete(agentId);
       else check.timer = setTimeout(tick, delay);
@@ -112,6 +144,10 @@ export class ActionRecovery {
   async #reconcile(agent: PaseoAgentHandle, check: Check): Promise<number | undefined> {
     await agent.refresh();
     if (this.#work.stopped.aborted || agent.archivedAt) return;
+    if (check.stopped || check.interruptions.size) {
+      await this.#applyCancellation(agent, check);
+      return 1000;
+    }
     const pending = readPending(agent.metadata);
     if (!pending) return retryAlert(agent, this.#notifications);
     if (this.#finishing(agent.id)) return 5000;
@@ -134,7 +170,7 @@ export class ActionRecovery {
       const result = await checkContinuation(
         agent,
         pending.delivery,
-        () => !this.#work.stopped.aborted,
+        () => !this.#work.stopped.aborted && !check.stopped,
       );
       if (result === "confirmed") return;
       if (result === "waiting") return agent.activeTurn && pending.delivery.accepted ? 5000 : 1500;
@@ -188,7 +224,7 @@ export class ActionRecovery {
       await queueContinuation(
         agent,
         await resumeText(agent, pending),
-        () => !this.#work.stopped.aborted,
+        () => !this.#work.stopped.aborted && !check.stopped,
       );
     return 1500;
   }
