@@ -4,13 +4,17 @@ import { insertedContext } from "./inserted-context.ts";
 /** Agent tools the Paseo plugin provides. */
 export type ContinuityToolName = "compact_session" | "handoff_session";
 
-export const COMPACT_TOOL_DESCRIPTION = [
-  "Compact this conversation with the harness's native compaction once your current turn ends, then continue automatically in the same session.",
-  "Save decisions, progress, and next steps where your project keeps them.",
-  "On Codex and OpenCode, write brief resume notes with concrete references and the next step. These reach you only in the continue message, if sent, and cannot guide the summary.",
-  "On other harnesses, briefly identify what the summary should preserve with concrete references.",
-  "Call it alone, then end your turn: compaction starts when the turn ends.",
-].join(" ");
+export function compactToolDescription(guided: boolean): string {
+  return [
+    "Compact this conversation at turn end and resume in the same session.",
+    "Save decisions and progress where your project keeps them.",
+    guided
+      ? "Optional instructions guide what the summary preserves."
+      : "This harness cannot guide the summary with custom instructions.",
+    "Write afterCompactMessage as resume notes with concrete references and the next step. It reaches you in a separate message after the compaction attempt.",
+    "Call this tool alone, then end your turn.",
+  ].join(" ");
+}
 
 export const HANDOFF_TOOL_DESCRIPTION = [
   "Replace this agent with a fresh one once your current turn ends: a successor with the same provider, model, mode, and thinking level starts in the same workspace with your kickoff as its first prompt, and this agent is archived.",
@@ -47,24 +51,15 @@ export function systemGuidance(tools: readonly ContinuityToolName[]): string {
   return lines.join("\n");
 }
 
-/**
- * The message queued after `/compact`. It stays true when compaction failed,
- * because a failed compaction still ends its turn normally and cannot be told
- * apart reliably. `instructions` is carried for harnesses that drop them.
- */
-export function continueAfterCompaction(instructions: string | undefined): string {
-  const lines = [
-    "compact_session requested compaction of this conversation. If the conversation before this message was replaced by a summary, compaction ran; otherwise it did not, and you may request it again.",
-    "Continue with the task.",
-  ];
-  if (instructions !== undefined) {
-    lines.push(
-      "",
-      "This harness does not pass instructions to its compaction, so here are the ones you gave:",
-      instructions,
-    );
-  }
-  return insertedContext("compact", lines.join("\n"));
+/** Native compaction can report a completed turn even when it failed. */
+export function continueAfterCompaction(afterCompactMessage: string): string {
+  return insertedContext(
+    "compact",
+    [
+      "You requested compaction. Resume any unfinished work, respecting newer user instructions. If you already resumed, do not repeat completed work. If the conversation was not summarized, check whether you still need compaction.",
+      ...(afterCompactMessage ? ["", "Your resume notes", afterCompactMessage] : []),
+    ].join("\n"),
+  );
 }
 
 /** Why an action that waits for the end of its turn did not run. */

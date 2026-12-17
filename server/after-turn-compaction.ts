@@ -9,7 +9,7 @@ import {
 import type { AgentWork, TurnEnd } from "./agent-work.ts";
 import type { PaseoAgentHandle, PaseoApi } from "./paseo-types.ts";
 import { OWN_MESSAGE_PREFIX } from "./pending.ts";
-import { compactsAsAutonomousTurn, dropsCompactionInstructions } from "./providers.ts";
+import { type CompactInput, compactCommand, compactsAsAutonomousTurn } from "./providers.ts";
 import {
   beginTurnAction,
   quietOrCancellation,
@@ -52,11 +52,8 @@ function describe(error: unknown): string {
 }
 
 /** The message after compaction: the continue notice, then any user messages compaction canceled. */
-function continueMessage(
-  instructions: string | undefined,
-  prompts: readonly CanceledPrompt[],
-): string {
-  const parts = [continueAfterCompaction(instructions)];
+function continueMessage(afterCompactMessage: string, prompts: readonly CanceledPrompt[]): string {
+  const parts = [continueAfterCompaction(afterCompactMessage)];
   if (prompts.length > 0) {
     parts.push(canceledByCompaction(prompts.some((prompt) => prompt.hadImages)));
     parts.push(...prompts.map((prompt) => prompt.text));
@@ -71,7 +68,7 @@ function continueMessage(
  * quiet, the plugin sends `/compact` and then continues:
  * - On Codex (`compactsAsAutonomousTurn`), it waits for the `autonomous-`
  *   compaction turn, recovers any user prompt canceled in the gap from the
- *   timeline, and repeats instructions in the continue message.
+ *   timeline, and sends the resume notes.
  * - On omp, `/compact <instructions>` honors custom instructions and runs
  *   under Paseo's foreground mutation lock with no turn events, so the
  *   continue message is sent immediately outside the agent's task chain and
@@ -88,7 +85,7 @@ export class AfterTurnCompactor {
 
   request(
     context: AfterTurnCompactionContext,
-    instructions: string,
+    input: CompactInput,
     signal: AbortSignal,
   ): Promise<AgentToolResult> {
     const { agent } = context;
@@ -100,7 +97,13 @@ export class AfterTurnCompactor {
       if (
         !(await recordTurnAction(
           agent,
-          { kind: "compact-after-turn", turnId, instructions, userMessageAt },
+          {
+            kind: "compact-after-turn",
+            turnId,
+            instructions: input.instructions ?? null,
+            afterCompactMessage: input.afterCompactMessage,
+            userMessageAt,
+          },
           signal,
         ))
       ) {
@@ -140,13 +143,14 @@ export class AfterTurnCompactor {
         ? await this.#startAutonomous(
             context,
             action.turnId,
-            action.instructions,
+            action.afterCompactMessage,
             action.userMessageAt,
           )
         : await this.#startForeground(
             context,
             action.turnId,
             action.instructions,
+            action.afterCompactMessage,
             action.userMessageAt,
           );
     });
@@ -157,9 +161,9 @@ export class AfterTurnCompactor {
   async #sendCompact(
     agent: TurnActionAgent,
     provider: string,
-    instructions: string,
+    instructions: string | null,
   ): Promise<boolean> {
-    const command = dropsCompactionInstructions(provider) ? "/compact" : `/compact ${instructions}`;
+    const command = compactCommand(provider, instructions);
     try {
       await agent.send(command, {
         activeTurnBehavior: "interrupt",
@@ -175,16 +179,15 @@ export class AfterTurnCompactor {
   /**
    * Codex path: sends `/compact` once quiet, watches for the `autonomous-`
    * compaction turn (and any user turn canceled in the gap), then sends the
-   * continue message with instructions and recovered prompts.
+   * continue message with resume notes and recovered prompts.
    */
   async #startAutonomous(
     context: AfterTurnCompactionContext,
     endedTurnId: string,
-    instructions: string,
+    afterCompactMessage: string,
     userMessageAt: string | null,
   ): Promise<(() => Promise<void>) | undefined> {
     const { agent, provider } = context;
-    const carried = dropsCompactionInstructions(provider) ? instructions : undefined;
     const canceled: Promise<CanceledPrompt[] | undefined>[] = [];
     let compactionEnded: (end: TurnEnd) => void = () => {};
     const ended = new Promise<TurnEnd>((resolve) => {
@@ -216,7 +219,7 @@ export class AfterTurnCompactor {
       return undefined;
     }
     sent = true;
-    if (!(await this.#sendCompact(agent, provider, instructions))) {
+    if (!(await this.#sendCompact(agent, provider, null))) {
       unwatch();
       return undefined;
     }
@@ -237,7 +240,7 @@ export class AfterTurnCompactor {
         if (!recovered.every((prompts) => prompts !== undefined)) return;
         // A Stop can also be reported as "interrupted". Never reopen a held queue.
         if ((await agent.queue.list()).held || stopped.aborted || canceledByUser) return;
-        await sendOwn(agent, continueMessage(carried, recovered.flat()), "continue");
+        await sendOwn(agent, continueMessage(afterCompactMessage, recovered.flat()), "continue");
       } finally {
         done.abort();
         unwatch();
@@ -253,11 +256,11 @@ export class AfterTurnCompactor {
   async #startForeground(
     context: AfterTurnCompactionContext,
     endedTurnId: string,
-    instructions: string,
+    instructions: string | null,
+    afterCompactMessage: string,
     userMessageAt: string | null,
   ): Promise<(() => Promise<void>) | undefined> {
     const { agent, provider } = context;
-    const carried = dropsCompactionInstructions(provider) ? instructions : undefined;
     const notQuiet = await quietOrCancellation(agent, endedTurnId, userMessageAt, context.pause);
     if (notQuiet !== undefined || this.#work.stopped.aborted) {
       if (notQuiet !== undefined) await this.#notify(agent, notQuiet);
@@ -266,7 +269,7 @@ export class AfterTurnCompactor {
     if (!(await this.#sendCompact(agent, provider, instructions))) return undefined;
     return async () => {
       if (this.#work.stopped.aborted) return;
-      await sendOwn(agent, continueAfterCompaction(carried), "continue");
+      await sendOwn(agent, continueAfterCompaction(afterCompactMessage), "continue");
     };
   }
 

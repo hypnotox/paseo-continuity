@@ -33,8 +33,12 @@ function fakeAfterTurn(provider: "codex" | "omp" = "codex") {
 
 const fakeCodex = () => fakeAfterTurn("codex");
 
-async function requested(codex: ReturnType<typeof fakeAfterTurn>, instructions = "keep the plan") {
-  const result = await codex.compactor.request(codex.context, instructions, live());
+async function requested(codex: ReturnType<typeof fakeAfterTurn>, instructions?: string) {
+  const result = await codex.compactor.request(
+    codex.context,
+    { afterCompactMessage: "resume tests", instructions },
+    live(),
+  );
   expect(result.isError).toBeUndefined();
 }
 
@@ -45,7 +49,8 @@ describe("AfterTurnCompactor.request", () => {
     expect(codex.state.metadata[PENDING]).toEqual({
       kind: "compact-after-turn",
       turnId: TURN,
-      instructions: "keep the plan",
+      instructions: null,
+      afterCompactMessage: "resume tests",
       userMessageAt: "t0",
     });
     expect(codex.state.queue).toEqual([]);
@@ -54,21 +59,25 @@ describe("AfterTurnCompactor.request", () => {
   it("refuses a second request in the same turn", async () => {
     const codex = fakeCodex();
     await requested(codex);
-    const again = await codex.compactor.request(codex.context, "again", live());
+    const again = await codex.compactor.request(
+      codex.context,
+      { afterCompactMessage: "again" },
+      live(),
+    );
     expect(again.isError).toBe(true);
   });
 
   it("refuses a simultaneous second request and keeps the first instructions", async () => {
     const codex = fakeCodex();
     const [first, second] = await Promise.all([
-      codex.compactor.request(codex.context, "first", live()),
-      codex.compactor.request(codex.context, "second", live()),
+      codex.compactor.request(codex.context, { afterCompactMessage: "first" }, live()),
+      codex.compactor.request(codex.context, { afterCompactMessage: "second" }, live()),
     ]);
     expect(first.isError).toBeUndefined();
     expect(second.isError).toBe(true);
     expect(codex.state.metadata[PENDING]).toMatchObject({
       kind: "compact-after-turn",
-      instructions: "first",
+      afterCompactMessage: "first",
     });
   });
 
@@ -80,9 +89,9 @@ describe("AfterTurnCompactor.request", () => {
         if (++reads === 2) throw new Error("confirmation failed");
       },
     });
-    await expect(codex.compactor.request(codex.context, "next", live())).rejects.toThrow(
-      "confirmation failed",
-    );
+    await expect(
+      codex.compactor.request(codex.context, { afterCompactMessage: "next" }, live()),
+    ).rejects.toThrow("confirmation failed");
     expect(codex.state.metadata[PENDING]).toBeUndefined();
     codex.endTurn();
     await codex.compactor.settle(codex.context, TURN, completed);
@@ -93,7 +102,11 @@ describe("AfterTurnCompactor.request", () => {
     const codex = fakeCodex();
     const stop = new AbortController();
     stop.abort();
-    const result = await codex.compactor.request(codex.context, "x", stop.signal);
+    const result = await codex.compactor.request(
+      codex.context,
+      { afterCompactMessage: "x" },
+      stop.signal,
+    );
     expect(result.isError).toBe(true);
     expect(codex.state.metadata[PENDING]).toBeUndefined();
   });
@@ -113,7 +126,7 @@ describe("AfterTurnCompactor.settle (Codex)", () => {
     await settled;
     const continued = codex.texts()[1] ?? "";
     expect(continued).toMatch(/^<inserted-context source="paseo-continuity\/compact">/);
-    expect(continued).toContain("keep the plan");
+    expect(continued).toContain("resume tests");
   });
 
   it("sends a user message that compaction canceled again after the continue notice", async () => {
@@ -131,7 +144,7 @@ describe("AfterTurnCompactor.settle (Codex)", () => {
     codex.turnEnds(COMPACTION_TURN, completed);
     await settled;
     const continued = codex.texts()[1] ?? "";
-    expect(continued).toContain("keep the plan");
+    expect(continued).toContain("resume tests");
     expect(continued).toContain("images could not be sent again");
     expect(continued.endsWith("please also check the logs")).toBe(true);
     expect(continued).not.toContain("the earlier request");
@@ -320,6 +333,7 @@ describe("AfterTurnCompactor.settle (omp)", () => {
     const continued = omp.texts()[1] ?? "";
     expect(continued).toMatch(/^<inserted-context source="paseo-continuity\/compact">/);
     expect(continued).not.toContain("preserve the decision");
+    expect(continued).toContain("resume tests");
     expect(omp.state.queue[1]?.behavior).toBe("queue");
     expect(omp.state.metadata[PENDING]).toBeUndefined();
   });

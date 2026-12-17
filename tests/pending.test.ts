@@ -3,7 +3,7 @@ import { isOwnMessage, pendingMetadata, readPending } from "../server/pending.ts
 
 describe("pending action metadata", () => {
   it("round-trips a pending compaction and clears it", () => {
-    const pending = { kind: "compact", messageId: "a", carriedInstructions: "keep" } as const;
+    const pending = { kind: "compact", messageId: "a", afterCompactMessage: "keep" } as const;
     expect(readPending(pendingMetadata(pending))).toEqual(pending);
     expect(readPending(pendingMetadata(null))).toBeUndefined();
   });
@@ -28,6 +28,7 @@ describe("pending action metadata", () => {
       kind: "compact-after-turn",
       turnId: "turn-1",
       instructions: "keep the plan",
+      afterCompactMessage: "run tests",
       userMessageAt: "t0",
     } as const;
     expect(readPending(pendingMetadata(pending))).toEqual(pending);

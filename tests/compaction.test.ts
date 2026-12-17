@@ -100,10 +100,38 @@ function endCompaction(agent: FakeAgent, items: readonly string[]) {
   agent.state.activeTurn = null;
 }
 
+const compactInput = (instructions: string) => ({
+  instructions,
+  afterCompactMessage: "resume tests",
+});
+
+describe("compact_session input", () => {
+  it.each(["claude", "antigravity", "opencode", "codex", "omp"])(
+    "offers only supported parameters on %s",
+    (provider) => {
+      const work = new AgentWork();
+      const tool = compactTool(provider, new AfterTurnCompactor(work, () => {}), work);
+      const guided = provider !== "codex" && provider !== "opencode";
+      expect(tool.input.safeParse({ afterCompactMessage: "next step" }).success).toBe(true);
+      expect(tool.input.safeParse(compactInput("save plan")).success).toBe(guided);
+      expect(tool.input.safeParse({ instructions: "save plan" }).success).toBe(false);
+      expect(tool.input.safeParse({ afterCompactMessage: " " }).success).toBe(false);
+      expect(tool.input.safeParse(compactInput(" ")).success).toBe(false);
+    },
+  );
+});
+
 /** Requests compaction in the requesting turn, which then ends with `/compact` delivered. */
 async function compactionRunning(provider = "claude") {
   const agent = fakeAgent();
-  await requestCompaction(asAgent(agent), provider, "keep the plan", live());
+  await requestCompaction(
+    asAgent(agent),
+    provider,
+    provider === "opencode"
+      ? { afterCompactMessage: "resume tests" }
+      : compactInput("keep the plan"),
+    live(),
+  );
   agent.state.timeline.push({ turnId: "turn-1", item: { type: "tool_call" } });
   startCompaction(agent);
   await settleCompaction(asAgent(agent), "turn-1", completed);
@@ -115,26 +143,50 @@ const texts = (agent: FakeAgent) => agent.state.queue.map((sent) => sent.text);
 describe("requestCompaction", () => {
   it("queues only /compact, tagged with a plugin message ID", async () => {
     const agent = fakeAgent();
-    const result = await requestCompaction(asAgent(agent), "claude", "keep the plan", live());
+    const result = await requestCompaction(
+      asAgent(agent),
+      "claude",
+      compactInput("keep the plan"),
+      live(),
+    );
     expect(result.isError).toBeUndefined();
     expect(agent.state.queue).toHaveLength(1);
     expect(agent.state.queue[0]?.text).toBe("/compact keep the plan");
     expect(agent.state.queue[0]?.messageId).toMatch(/^paseo-continuity-compact-/);
   });
 
+  it.each(["claude", "opencode"])(
+    "queues a bare command when no summary instructions are supplied on %s",
+    async (provider) => {
+      const agent = fakeAgent();
+      await requestCompaction(
+        asAgent(agent),
+        provider,
+        { afterCompactMessage: "next step" },
+        live(),
+      );
+      expect(texts(agent)).toEqual(["/compact"]);
+    },
+  );
+
   it("refuses a second request while the first is queued", async () => {
     const agent = fakeAgent();
-    await requestCompaction(asAgent(agent), "claude", "first", live());
-    const second = await requestCompaction(asAgent(agent), "claude", "second", live());
+    await requestCompaction(asAgent(agent), "claude", compactInput("first"), live());
+    const second = await requestCompaction(
+      asAgent(agent),
+      "claude",
+      compactInput("second"),
+      live(),
+    );
     expect(second.isError).toBe(true);
     expect(agent.state.queue).toHaveLength(1);
   });
 
   it("replaces a pending entry whose /compact already ran", async () => {
     const agent = fakeAgent();
-    await requestCompaction(asAgent(agent), "claude", "first", live());
+    await requestCompaction(asAgent(agent), "claude", compactInput("first"), live());
     agent.state.queue = [];
-    const again = await requestCompaction(asAgent(agent), "claude", "again", live());
+    const again = await requestCompaction(asAgent(agent), "claude", compactInput("again"), live());
     expect(again.isError).toBeUndefined();
     expect(agent.state.queue[0]?.text).toBe("/compact again");
   });
@@ -148,7 +200,7 @@ describe("requestCompaction", () => {
       userMessageAt: null,
     } as const;
     await agent.setMetadata(pendingMetadata(handoff));
-    const result = await requestCompaction(asAgent(agent), "claude", "keep", live());
+    const result = await requestCompaction(asAgent(agent), "claude", compactInput("keep"), live());
     expect(result.isError).toBe(true);
     expect(agent.state.queue).toEqual([]);
   });
@@ -156,7 +208,12 @@ describe("requestCompaction", () => {
   it("withdraws /compact when the turn was stopped while it was sent", async () => {
     const stop = new AbortController();
     const agent = fakeAgent({ onSend: () => stop.abort() });
-    const result = await requestCompaction(asAgent(agent), "claude", "keep", stop.signal);
+    const result = await requestCompaction(
+      asAgent(agent),
+      "claude",
+      compactInput("keep"),
+      stop.signal,
+    );
     expect(result.isError).toBe(true);
     expect(agent.state.queue).toEqual([]);
   });
@@ -164,15 +221,15 @@ describe("requestCompaction", () => {
   it("serializes simultaneous queued compact_session tool calls through AgentWork", async () => {
     const agent = fakeAgent();
     const work = new AgentWork();
-    const tool = compactTool(new AfterTurnCompactor(work, () => {}), work);
+    const tool = compactTool("claude", new AfterTurnCompactor(work, () => {}), work);
     const context = {
       agent: { id: "agent-1", provider: "claude" },
       paseo: { agents: { ref: () => agent } },
       signal: live(),
     } as never;
     const [first, second] = await Promise.all([
-      tool.execute({ instructions: "first" }, context),
-      tool.execute({ instructions: "second" }, context),
+      tool.execute(compactInput("first"), context),
+      tool.execute(compactInput("second"), context),
     ]);
     expect(first.isError).toBeUndefined();
     expect(second.isError).toBe(true);
@@ -183,7 +240,7 @@ describe("requestCompaction", () => {
 describe("settleCompaction", () => {
   it("waits while /compact is still queued behind the requesting turn", async () => {
     const agent = fakeAgent();
-    await requestCompaction(asAgent(agent), "claude", "keep", live());
+    await requestCompaction(asAgent(agent), "claude", compactInput("keep"), live());
     agent.state.activeTurn = null;
     await settleCompaction(asAgent(agent), "turn-1", completed);
     expect(texts(agent)).toEqual(["/compact keep"]);
@@ -204,24 +261,28 @@ describe("settleCompaction", () => {
     const [resume] = agent.state.queue;
     expect(resume?.text).toContain('<inserted-context source="paseo-continuity/compact">');
     expect(resume?.text).not.toContain("keep the plan");
+    expect(resume?.text).toContain("resume tests");
     expect(resume?.messageId).toMatch(/^paseo-continuity-continue-/);
     expect(agent.state.metadata).toEqual({});
   });
 
-  it("repeats the instructions for harnesses whose compaction drops them", async () => {
+  it("delivers resume notes independently of the summary on OpenCode", async () => {
     const agent = await compactionRunning("opencode");
     endCompaction(agent, []);
     await settleCompaction(asAgent(agent), COMPACT_TURN, completed);
-    expect(agent.state.queue[0]?.text).toContain("keep the plan");
+    expect(agent.state.queue[0]?.text).toContain("resume tests");
   });
 
-  it("sends nothing when the model carried on with tools after compacting", async () => {
-    const agent = await compactionRunning("antigravity");
-    endCompaction(agent, ["reasoning", "tool_call", "assistant_message"]);
-    await settleCompaction(asAgent(agent), COMPACT_TURN, completed);
-    expect(agent.state.queue).toEqual([]);
-    expect(agent.state.metadata).toEqual({});
-  });
+  it.each(["antigravity", "opencode", "claude"])(
+    "follows %s compaction despite tool activity or a delivered peer message",
+    async (provider) => {
+      const agent = await compactionRunning(provider);
+      endCompaction(agent, ["reasoning", "tool_call", "assistant_message"]);
+      await settleCompaction(asAgent(agent), COMPACT_TURN, completed);
+      await settleCompaction(asAgent(agent), COMPACT_TURN, completed);
+      expect(texts(agent)).toEqual([expect.stringContaining("resume tests")]);
+    },
+  );
 
   it("sends nothing when the compaction turn was stopped", async () => {
     const agent = await compactionRunning();
@@ -231,35 +292,33 @@ describe("settleCompaction", () => {
     expect(agent.state.metadata).toEqual({});
   });
 
-  it("leaves the next turn to a message that waits when compaction ends", async () => {
-    const agent = await compactionRunning();
+  it("preserves queue order and sends resume notes even with a waiting message", async () => {
+    const agent = await compactionRunning("opencode");
     agent.state.queue.push({ text: "a user message", messageId: undefined });
     endCompaction(agent, []);
     await settleCompaction(asAgent(agent), COMPACT_TURN, completed);
-    expect(texts(agent)).toEqual(["a user message"]);
-    expect(agent.state.metadata).toEqual({});
+    expect(texts(agent)).toEqual(["a user message", expect.stringContaining("resume tests")]);
   });
 
-  it("leaves the next turn to a message Paseo already started after compaction", async () => {
+  it("queues behind a turn Paseo already started after compaction", async () => {
     const agent = await compactionRunning();
     endCompaction(agent, []);
     agent.state.activeTurn = { turnId: "turn-user", startedAt: null };
     await settleCompaction(asAgent(agent), COMPACT_TURN, completed);
-    expect(agent.state.queue).toEqual([]);
-    expect(agent.state.metadata).toEqual({});
+    expect(texts(agent)).toEqual([expect.stringContaining("resume tests")]);
   });
 
-  it("sends nothing when a message was steered into the compaction turn", async () => {
+  it("also follows up when a message was steered into the compaction turn", async () => {
     const agent = await compactionRunning();
     agent.state.timeline.push({ turnId: COMPACT_TURN, item: { type: "user_message" } });
     endCompaction(agent, ["assistant_message"]);
     await settleCompaction(asAgent(agent), COMPACT_TURN, completed);
-    expect(agent.state.queue).toEqual([]);
+    expect(texts(agent)).toEqual([expect.stringContaining("resume tests")]);
   });
 
   it("waits for the compaction turn's own end when it ended before the requesting turn settled", async () => {
     const agent = fakeAgent();
-    await requestCompaction(asAgent(agent), "claude", "keep", live());
+    await requestCompaction(asAgent(agent), "claude", compactInput("keep"), live());
     agent.state.timeline.push({ turnId: "turn-1", item: { type: "tool_call" } });
     startCompaction(agent);
     endCompaction(agent, []);
@@ -281,7 +340,7 @@ describe("settleCompaction", () => {
 
   it("clears without sending when the compaction turn ended unseen", async () => {
     const agent = fakeAgent();
-    await requestCompaction(asAgent(agent), "claude", "keep", live());
+    await requestCompaction(asAgent(agent), "claude", compactInput("keep"), live());
     agent.state.queue = [];
     agent.state.activeTurn = null;
     await settleCompaction(asAgent(agent), "turn-9", completed);
@@ -291,7 +350,7 @@ describe("settleCompaction", () => {
 
   it("withdraws /compact when a stop left the queue held", async () => {
     const agent = fakeAgent();
-    await requestCompaction(asAgent(agent), "claude", "keep", live());
+    await requestCompaction(asAgent(agent), "claude", compactInput("keep"), live());
     agent.state.queue.push({ text: "a user message", messageId: undefined });
     agent.state.held = true;
     await settleCompaction(asAgent(agent), "turn-1", { kind: "canceled", reason: "stopped" });
@@ -301,7 +360,7 @@ describe("settleCompaction", () => {
 
   it("keeps /compact when a cancellation released the queue", async () => {
     const agent = fakeAgent();
-    await requestCompaction(asAgent(agent), "claude", "keep", live());
+    await requestCompaction(asAgent(agent), "claude", compactInput("keep"), live());
     await settleCompaction(asAgent(agent), "turn-1", { kind: "canceled", reason: "interrupted" });
     expect(texts(agent)).toEqual(["/compact keep"]);
     expect(agent.state.metadata).not.toEqual({});

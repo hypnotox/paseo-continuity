@@ -17,8 +17,7 @@ interface PendingCompaction {
   readonly kind: "compact";
   /** The ID of the queued `/compact` message. */
   readonly messageId: string;
-  /** Instructions the continue message repeats, for harnesses whose compaction drops them. */
-  readonly carriedInstructions: string | null;
+  readonly afterCompactMessage: string;
 }
 
 /**
@@ -28,7 +27,8 @@ interface PendingCompaction {
 interface PendingCompactionAfterTurn {
   readonly kind: "compact-after-turn";
   readonly turnId: string;
-  readonly instructions: string;
+  readonly instructions: string | null;
+  readonly afterCompactMessage: string;
   /** The agent's last user message time at the request; a later one means input arrived. */
   readonly userMessageAt: string | null;
 }
@@ -57,24 +57,40 @@ export function readPending(
 ): PendingAction | undefined {
   const value = metadata?.[PENDING_KEY];
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-  const { turnId, kickoff, userMessageAt, instructions, messageId, carriedInstructions } = value;
+  const {
+    turnId,
+    kickoff,
+    userMessageAt,
+    instructions,
+    messageId,
+    carriedInstructions,
+    afterCompactMessage,
+  } = value;
   // Entries from 0.1.0 listed `messageIds` and queued their continue message up front; they are ignored.
   if (value.kind === "compact" && typeof messageId === "string") {
     return {
       kind: "compact",
       messageId,
-      carriedInstructions: typeof carriedInstructions === "string" ? carriedInstructions : null,
+      afterCompactMessage:
+        typeof afterCompactMessage === "string"
+          ? afterCompactMessage
+          : typeof carriedInstructions === "string"
+            ? carriedInstructions
+            : "",
     };
   }
   if (
     value.kind === "compact-after-turn" &&
     typeof turnId === "string" &&
-    typeof instructions === "string"
+    (typeof instructions === "string" ||
+      (instructions === null && typeof afterCompactMessage === "string"))
   ) {
     return {
       kind: "compact-after-turn",
       turnId,
       instructions,
+      afterCompactMessage:
+        typeof afterCompactMessage === "string" ? afterCompactMessage : (instructions ?? ""),
       userMessageAt: typeof userMessageAt === "string" ? userMessageAt : null,
     };
   }
@@ -92,12 +108,12 @@ export function readPending(
 export function pendingMetadata(action: PendingAction | null): Record<string, JsonValue> {
   if (action === null) return { [PENDING_KEY]: null };
   if (action.kind === "compact") {
-    const { kind, messageId, carriedInstructions } = action;
-    return { [PENDING_KEY]: { kind, messageId, carriedInstructions } };
+    const { kind, messageId, afterCompactMessage } = action;
+    return { [PENDING_KEY]: { kind, messageId, afterCompactMessage } };
   }
   if (action.kind === "compact-after-turn") {
-    const { kind, turnId, instructions, userMessageAt } = action;
-    return { [PENDING_KEY]: { kind, turnId, instructions, userMessageAt } };
+    const { kind, turnId, instructions, afterCompactMessage, userMessageAt } = action;
+    return { [PENDING_KEY]: { kind, turnId, instructions, afterCompactMessage, userMessageAt } };
   }
   const { kind, turnId, kickoff, userMessageAt } = action;
   return { [PENDING_KEY]: { kind, turnId, kickoff, userMessageAt } };

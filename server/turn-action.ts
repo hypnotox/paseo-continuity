@@ -164,7 +164,7 @@ export function hasWaitingMessage(items: readonly PaseoAgentQueueItem[]): boolea
  * message is queued, or another turn already runs, because Paseo starts the
  * next queued message before it reports the end of the turn before it.
  */
-export function nextTurnTaken(
+function nextTurnTaken(
   agent: Pick<TurnActionAgent, "activeTurn">,
   items: readonly PaseoAgentQueueItem[],
   endedTurnId: string | null,

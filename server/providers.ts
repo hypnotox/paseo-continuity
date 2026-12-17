@@ -1,3 +1,14 @@
+export interface CompactInput {
+  readonly instructions?: string | undefined;
+  readonly afterCompactMessage: string;
+}
+
+export function compactCommand(provider: string, instructions: string | null | undefined): string {
+  return instructions && !dropsCompactionInstructions(provider)
+    ? `/compact ${instructions}`
+    : "/compact";
+}
+
 /**
  * Whether Paseo routes `/compact` through its out-of-band path even when
  * queued, aborting or cancelling a running turn; Codex and omp do, so their

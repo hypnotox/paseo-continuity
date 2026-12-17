@@ -1,26 +1,29 @@
 import { describe, expect, it } from "vitest";
 import {
-  COMPACT_TOOL_DESCRIPTION,
+  compactToolDescription,
   continueAfterCompaction,
   systemGuidance,
 } from "../shared/guidance.ts";
 
-it("explains how to write resume notes on providers with unguided compaction", () => {
-  expect(COMPACT_TOOL_DESCRIPTION).toContain("Codex");
-  expect(COMPACT_TOOL_DESCRIPTION).toContain("OpenCode");
-  expect(COMPACT_TOOL_DESCRIPTION).toMatch(/resume notes/i);
+it("describes the local summary capability and the separate follow-up", () => {
+  expect(compactToolDescription(false)).toContain("cannot guide");
+  expect(compactToolDescription(true)).toContain("instructions");
+  for (const guided of [false, true])
+    expect(compactToolDescription(guided)).toContain("afterCompactMessage");
 });
 
 describe("continueAfterCompaction", () => {
   it("is wrapped as inserted context from compact", () => {
-    const message = continueAfterCompaction(undefined);
+    const message = continueAfterCompaction("next step");
     expect(message.startsWith('<inserted-context source="paseo-continuity/compact">\n')).toBe(true);
     expect(message.endsWith("\n</inserted-context>")).toBe(true);
   });
 
-  it("carries the instructions only when the harness drops them", () => {
-    expect(continueAfterCompaction(undefined)).not.toContain("keep the test plan");
-    expect(continueAfterCompaction("keep the test plan")).toContain("keep the test plan");
+  it("gives newer directions priority and avoids duplicate work", () => {
+    const message = continueAfterCompaction("next step");
+    expect(message).toContain("next step");
+    expect(message).toContain("newer user");
+    expect(message).toContain("repeat");
   });
 });
 

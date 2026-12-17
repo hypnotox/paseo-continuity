@@ -97,7 +97,7 @@ This adds the plugin to your global OpenCode configuration, where Paseo's OpenCo
 - **Injection:** Server plugin running in the `context` hook (skipping subagent sessions).
 - **Context limit:** Reads `compaction.buffer` (or `reserved`) and `compaction.auto` from OpenCode's configuration files (default: 15% buffer, at least 16k).
 - **Post-compaction reset:** Because OpenCode's compaction keeps recent messages verbatim, the plugin emits a reset notice after compaction to supersede any surviving pressure line.
-- **Compaction instructions:** OpenCode's compaction API drops custom instructions, so the post-compaction continue message repeats them.
+- **Compaction instructions:** OpenCode's compaction API takes no custom instructions. The tool asks only for resume notes.
 
 </details>
 
@@ -119,7 +119,7 @@ The installer previews every change and asks before writing (`--yes` skips confi
 
 - **Injection:** `PostToolUse` (`additionalContext`), skipping subagent tool calls. The `Stop` entry only counts the turn's last model step for the Paseo plugin.
 - **Context limit:** Reads root keys (`model_auto_compact_token_limit`, `model_post_turn_compact_threshold_percent`, `model_auto_compact_token_limit_scope`) from `$CODEX_HOME/config.toml` and `/etc/codex/config.toml`; defaults to 90% of the model window (e.g., 244,800 on a 272k model). Does not read project `.codex/config.toml`, `--profile`, `-c`, or Paseo per-thread overrides.
-- **Turn-end compaction:** Because Paseo runs Codex's `/compact` out of band (canceling active turns), the plugin waits until the agent is idle with an empty queue before sending `/compact`, repeats instructions in the continue message, and re-sends any user prompt text canceled in the brief race window.
+- **Turn-end compaction:** Because Paseo runs Codex's `/compact` out of band (canceling active turns), the plugin waits until the agent is idle with an empty queue before sending `/compact`, sends the resume notes, and re-sends any user prompt text canceled in the brief race window.
 
 </details>
 
@@ -158,10 +158,10 @@ The **context limit** is where the harness would auto-compact on its own, or the
 
 When the Paseo plugin is active, agents receive two auto-approved tools and brief system-prompt guidance:
 
-- **`compact_session({ instructions })`** — Runs native compaction once the current turn ends, then sends a continue message so the agent resumes in the same session. If the agent already carried on after compacting in the same turn, as Antigravity often does, no continue message is sent.
+- **`compact_session({ afterCompactMessage, instructions? })`** runs native compaction after the current turn ends. The agent writes the next step and any references it needs in `afterCompactMessage`. The plugin queues these notes after the attempt even if another message arrived or the agent already resumed. Optional `instructions` guide the summary on Claude Code, Antigravity and `omp`. Codex and OpenCode expose only `afterCompactMessage`.
 - **`handoff_session({ kickoff })`** — Waits for the turn to end and the agent to go idle, creates a fresh successor in the same workspace and under the same parent (keeping provider, model, mode, thinking level, and captured creation settings), sends the kickoff, and archives the old agent.
 
-At critical pressure, agents should prefer handoff between phases when saved state and a kickoff are enough for a fresh agent. For example, an independent verification pass can start fresh. An investigation that depends on the live session should use compaction. On Codex and OpenCode, the instructions serve as resume notes only if a continue message is sent. They cannot guide the summary.
+At critical pressure, agents should prefer handoff between phases when saved state and a kickoff are enough for a fresh agent. For example, an independent verification pass can start fresh. An investigation that depends on the live session should use compaction.
 
 Every message the plugin or a hook inserts is wrapped in `<inserted-context source="paseo-continuity/…">` tags so the agent can distinguish it from user text.
 
@@ -213,7 +213,7 @@ Invalid JSON or missing fields are logged to hook stderr and fall back to the de
 ## Behavior and limits
 
 - **Turns settle first:** Actions wait for the requesting turn to finish. Stopping a turn cancels a pending compaction or handoff.
-- **User messages take precedence on handoff:** Any queued or steered message cancels a pending handoff and notifies the agent so it can answer you with full context. On Claude Code, Antigravity, and OpenCode, messages queued before `compact_session` run first, and a message waiting when compaction finishes replaces the continue message; on Codex and `omp`, any message arriving before the agent goes quiet cancels compaction with a notice.
+- **User messages take precedence on handoff:** Any queued or steered message cancels a pending handoff and notifies the agent so it can answer you with full context. On Claude Code, Antigravity, and OpenCode, earlier messages keep their place ahead of compaction and the follow-up. On Codex and `omp`, a message arriving before the agent goes quiet cancels compaction with a notice.
 - **No handoff with open subagents:** `handoff_session` refuses while non-archived subagents exist (archiving the parent would archive or detach them) and points the agent to `compact_session`.
 - **Pre-existing agents on handoff:** System prompt, MCP servers, and tool policy are captured when an agent is created (`agent.create.before`), so agents created before the plugin was installed hand off without those settings. Captured settings are stored in agent metadata, which is readable through the daemon API (including any credentials in MCP server definitions). Provider options and launch environment are not carried over.
 - **Compaction failures:** Failed compactions still report completed turns on Claude Code and Antigravity, so the post-compaction message is neutral and tells the agent how to recognize if compaction did not run.

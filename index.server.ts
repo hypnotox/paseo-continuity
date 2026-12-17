@@ -34,8 +34,8 @@ export default function contribute(server: PluginServerContext) {
     stats.successorMetadata(origin),
   );
   const afterTurnCompactions = new AfterTurnCompactor(work, report);
-  const tools = [compactTool(afterTurnCompactions, work), handoffTool(handoffs)];
-  const toolNames = tools.map((tool) => tool.name);
+  const handoff = handoffTool(handoffs);
+  const toolNames = ["compact_session", "handoff_session"] as const;
 
   // The snapshot does not expose these settings, so a successor can only inherit them from here.
   server.addHook("agent.create.before", async ({ request }) => recordCreation(request));
@@ -46,11 +46,8 @@ export default function contribute(server: PluginServerContext) {
     publisher.equip(request.agentId);
     return {
       ...request,
-      tools: [...request.tools, ...tools],
-      appendSystemPrompt: [
-        ...(request.appendSystemPrompt ?? []),
-        systemGuidance(["compact_session", "handoff_session"]),
-      ],
+      tools: [...request.tools, compactTool(request.provider, afterTurnCompactions, work), handoff],
+      appendSystemPrompt: [...(request.appendSystemPrompt ?? []), systemGuidance(toolNames)],
     };
   });
 
