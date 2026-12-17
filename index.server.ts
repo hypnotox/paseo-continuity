@@ -28,8 +28,12 @@ export default function contribute(server: PluginServerContext) {
     stats.successorMetadata(origin),
   );
   const afterTurnCompactions = new AfterTurnCompactor(work, report);
-  const recovery = new ActionRecovery(work, report, server.notifications, (id) =>
-    afterTurnCompactions.isFinishing(id),
+  const recovery = new ActionRecovery(
+    work,
+    report,
+    server.notifications,
+    (id) => afterTurnCompactions.isFinishing(id),
+    afterTurnCompactions.cancellations,
   );
   // Only hooks and handlers receive the plugin's Paseo API.
   let feed: AgentFeed | undefined;
@@ -100,11 +104,21 @@ export default function contribute(server: PluginServerContext) {
     // The payload carries the agent's metadata, so most turn ends need no further call.
     const pending = readPending(agent.metadata);
     if (pending || readTransfer(agent.metadata)) recovery.watch(paseo, agent.id);
+    if (outcome.kind === "canceled" && pending && !("turnId" in pending)) {
+      recovery.turnCanceled(paseo, agent.id, turnId, outcome.reason, pending).catch(report);
+      return;
+    }
     switch (pending?.kind) {
       // Not awaited: these can outlast Paseo's 30-second hook timeout.
       case "compact":
         work
-          .run(agent.id, () => settleCompaction(paseo.agents.ref(agent.id), turnId, outcome))
+          .run(agent.id, () =>
+            settleCompaction(
+              paseo.agents.ref(agent.id),
+              turnId,
+              afterTurnCompactions.cancellations,
+            ),
+          )
           .catch(report);
         return;
       case "handoff":
@@ -117,9 +131,6 @@ export default function contribute(server: PluginServerContext) {
         return;
       case "compacting":
       case "resume":
-        if (outcome.kind === "canceled")
-          recovery.turnCanceled(paseo, agent.id, turnId, outcome.reason).catch(report);
-        return;
       case undefined:
         return;
     }

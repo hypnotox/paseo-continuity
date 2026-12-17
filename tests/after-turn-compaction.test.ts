@@ -12,10 +12,13 @@ const completed = { kind: "completed" } as const;
 const live = () => new AbortController().signal;
 
 /** An after-turn compaction agent; pauses for polling return at once, the compaction timeout never elapses. */
-function fakeAfterTurn(provider: "codex" | "omp" = "codex") {
+function fakeAfterTurn(
+  provider: "codex" | "omp" = "codex",
+  onError: (error: unknown) => void = report,
+) {
   const fake = fakeAgent();
   const work = new AgentWork();
-  const compactor = new AfterTurnCompactor(work, report);
+  const compactor = new AfterTurnCompactor(work, onError);
   const context = {
     provider,
     agent: fake.agent,
@@ -358,6 +361,32 @@ describe("AfterTurnCompactor.settle (Codex)", () => {
     expect(codex.texts()[1]).toContain("recover this input");
   });
 
+  it("keeps an interrupted prompt through a failed metadata write", async () => {
+    const errors: unknown[] = [];
+    const codex = fakeAfterTurn("codex", (error) => errors.push(error));
+    await requested(codex);
+    codex.endTurn();
+    const settled = codex.compactor.settle(codex.context, TURN, completed);
+    await drain();
+    codex.state.timeline = [{ turnId: "gap", text: "recover this input" }];
+    const save = codex.agent.setMetadata;
+    let failed = false;
+    codex.agent.setMetadata = async (patch) => {
+      if (!failed && JSON.stringify(patch).includes('"interrupted"')) {
+        failed = true;
+        throw new Error("offline");
+      }
+      await save(patch);
+    };
+    codex.turnEnds("gap", { kind: "canceled", reason: "interrupted" });
+    await drain();
+    codex.turnEnds(COMPACTION_TURN, completed);
+    await settled;
+    expect(failed).toBe(true);
+    expect(errors).toHaveLength(1);
+    expect(codex.texts()[1]).toContain("recover this input");
+  });
+
   it("saves an interrupted turn ID across restart and retries a transient read error", async () => {
     const codex = fakeCodex();
     await requested(codex);
@@ -497,6 +526,40 @@ describe("AfterTurnCompactor.settle (omp)", () => {
     };
     await omp.compactor.settle(context, TURN, completed);
     expect(omp.texts()).toEqual([]);
+  });
+
+  it("keeps ownership of an omp delivery until its send has finished", async () => {
+    const omp = fakeAfterTurn("omp");
+    await requested(omp);
+    omp.endTurn();
+    let release = () => {};
+    const reply = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const send = omp.agent.send;
+    omp.agent.send = async (text, options) => {
+      if (options?.activeTurnBehavior !== "queue") return send(text, options);
+      omp.state.queue = [];
+      omp.state.timeline.push({ turnId: "next", text, messageId: options.messageId ?? "" });
+      omp.state.activeTurn = { turnId: "next", startedAt: null };
+      omp.state.status = "running";
+      await reply;
+    };
+    const previous = omp.compactor.settle(omp.context, TURN, completed);
+    await drain();
+    const update = await omp.compactor.request(
+      omp.context,
+      { afterCompactMessage: "new work" },
+      live(),
+    );
+    release();
+    await previous;
+    expect(update.isError).toBe(true);
+    await requested(omp);
+    expect(omp.state.metadata[PENDING]).toMatchObject({
+      kind: "compact-after-turn",
+      turnId: "next",
+    });
   });
 
   it("releases the agent task chain before sending the continue message", async () => {

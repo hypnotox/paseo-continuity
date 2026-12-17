@@ -1,13 +1,10 @@
 import { randomUUID } from "node:crypto";
-import {
-  type AgentToolResult,
-  defineAgentTool,
-  type PluginTurnOutcome,
-} from "@getpaseo/plugin/server";
+import { type AgentToolResult, defineAgentTool } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { compactToolDescription, continueAfterCompaction } from "../shared/guidance.ts";
 import { type AfterTurnCompactor, paseoCompactionContext } from "./after-turn-compaction.ts";
 import type { AgentWork } from "./agent-work.ts";
+import type { CompactionCancellations } from "./cancellations.ts";
 import { queueContinuation } from "./continuation.ts";
 import { type DeliveryAgent, findUserMessage } from "./delivery.ts";
 import type { PaseoAgentHandle } from "./paseo-types.ts";
@@ -72,42 +69,24 @@ export async function requestCompaction(
   }
 }
 
-/**
- * Settles a pending compaction when a turn ends.
- * - Before `/compact` runs: after a stop Paseo holds the queue and would run
- *   it after the user's next prompt, so it is withdrawn. Any other
- *   cancellation, such as an interrupting message, releases the queue first,
- *   and the compaction then runs.
- * - At the end of compaction, queue resume notes even when other work is underway.
- */
+/** On successful or failed turns, only the end of the command itself can release the notes. */
 export async function settleCompaction(
   agent: CompactionAgent,
   turnId: string | null,
-  outcome: PluginTurnOutcome,
+  cancellations: CompactionCancellations,
 ): Promise<void> {
+  await cancellations.apply(agent);
   await agent.refresh();
   const pending = readPending(agent.metadata);
   if (pending?.kind !== "compact") return;
-  if (outcome.kind === "canceled" && outcome.reason !== "interrupted") {
-    // Honor an explicit Stop without depending on queue or timeline reads.
-    await agent.setMetadata(pendingMetadata(null));
-    await agent.queue.withdraw(pending.messageId);
-    return;
-  }
-  const { held, items } = await agent.queue.list();
-  if (items.some((item) => item.id === pending.messageId)) {
-    if (outcome.kind !== "canceled" || !held) return;
-    await agent.queue.withdraw(pending.messageId);
-    await agent.setMetadata(pendingMetadata(null));
-    return;
-  }
+  if ((await agent.queue.list()).items.some((item) => item.id === pending.messageId)) return;
   const command = await findUserMessage(agent.timeline, pending.messageId, pending.startedAt);
-  if (!turnId || command?.turnId !== turnId) return;
-  if (outcome.kind === "canceled") {
-    await agent.setMetadata(pendingMetadata(null));
-    return;
-  }
-  await queueContinuation(agent, continueAfterCompaction(pending.afterCompactMessage));
+  if (!turnId || command?.turnId !== turnId || cancellations.has(agent.id)) return;
+  await queueContinuation(
+    agent,
+    continueAfterCompaction(pending.afterCompactMessage),
+    () => !cancellations.has(agent.id),
+  );
 }
 
 /** `compact_session`: queued on most providers, after the turn on Codex and omp. */

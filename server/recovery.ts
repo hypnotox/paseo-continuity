@@ -1,12 +1,7 @@
 import type { PluginNotifications } from "@getpaseo/plugin/server";
-
 import type { AgentWork } from "./agent-work.ts";
-import {
-  checkContinuation,
-  queueContinuation,
-  rememberInterruption,
-  resumeText,
-} from "./continuation.ts";
+import type { CompactionCancellations } from "./cancellations.ts";
+import { checkContinuation, queueContinuation, resumeText } from "./continuation.ts";
 import { findUserMessage } from "./delivery.ts";
 import { alertUser, retryAlert } from "./notifications.ts";
 import type { PaseoAgentHandle, PaseoApi } from "./paseo-types.ts";
@@ -29,8 +24,6 @@ interface Check {
   timer?: ReturnType<typeof setTimeout>;
   idleCommand?: string;
   errors: number;
-  stopped: boolean;
-  interruptions: Set<string>;
 }
 
 /**
@@ -43,6 +36,7 @@ export class ActionRecovery {
   readonly #report: (error: unknown) => void;
   readonly #notifications: PluginNotifications;
   readonly #finishing: (agentId: string) => boolean;
+  readonly #cancellations: CompactionCancellations;
   readonly #checks = new Map<string, Check>();
 
   constructor(
@@ -50,11 +44,13 @@ export class ActionRecovery {
     report: (error: unknown) => void,
     notifications: PluginNotifications,
     finishing: (agentId: string) => boolean,
+    cancellations: CompactionCancellations,
   ) {
     this.#work = work;
     this.#report = report;
     this.#notifications = notifications;
     this.#finishing = finishing;
+    this.#cancellations = cancellations;
     work.stopped.addEventListener(
       "abort",
       () => {
@@ -65,55 +61,26 @@ export class ActionRecovery {
     );
   }
 
-  /** A restarted plugin has no live Codex turn-end listener. Honor an observed Stop before inferring completion. */
+  /** A restarted plugin has no live Codex turn-end listener. Record before waiting for AgentWork. */
   async turnCanceled(
     paseo: PaseoApi,
     agentId: string,
     turnId: string | null,
     reason: string | undefined,
+    pending = readPending(paseo.agents.ref(agentId).metadata),
   ) {
-    if (this.#finishing(agentId)) return;
+    if (this.#finishing(agentId) || !pending || "turnId" in pending) return;
     this.watch(paseo, agentId);
-    const check = this.#checks.get(agentId);
-    if (!check) return;
-    // Latch the event before queueing cleanup behind an in-flight metadata write.
-    if (reason === "interrupted" && turnId && !turnId.startsWith("autonomous-"))
-      check.interruptions.add(turnId);
-    else check.stopped = true;
-    await this.#work.run(agentId, async () => {
-      const agent = paseo.agents.ref(agentId);
-      await agent.refresh();
-      await this.#applyCancellation(agent, check);
-    });
-  }
-
-  async #applyCancellation(agent: PaseoAgentHandle, check: Check) {
-    const pending = readPending(agent.metadata);
-    if (check.stopped) {
-      if (pending?.kind === "resume") {
-        const { delivery } = pending;
-        const queued = (await agent.queue.list()).items.some(
-          (item) => item.id === delivery.messageId,
-        );
-        if (queued)
-          await agent.setMetadata(
-            pendingMetadata({ kind: "resume", delivery: { ...delivery, accepted: true } }),
-          );
-        else await agent.setMetadata(pendingMetadata(null));
-      } else if (pending?.kind === "compacting") await agent.setMetadata(pendingMetadata(null));
-      check.stopped = false;
-    } else if (pending?.kind === "compacting") {
-      for (const id of check.interruptions) {
-        await rememberInterruption(agent, id);
-        await agent.refresh();
-      }
-    }
-    check.interruptions.clear();
+    if (this.#work.stopped.aborted) return;
+    const agent = paseo.agents.ref(agentId);
+    const id = pending.kind === "resume" ? pending.delivery.messageId : pending.messageId;
+    this.#cancellations.record(agent, id, turnId, reason);
+    await this.#work.run(agentId, () => this.#cancellations.apply(agent));
   }
 
   watch(paseo: PaseoApi, agentId: string, delayMs = 1000): void {
     if (this.#work.stopped.aborted || this.#checks.has(agentId)) return;
-    const check: Check = { errors: 0, stopped: false, interruptions: new Set() };
+    const check: Check = { errors: 0 };
     this.#checks.set(agentId, check);
     const tick = async () => {
       if (this.#work.stopped.aborted) return;
@@ -149,8 +116,8 @@ export class ActionRecovery {
   ): Promise<number | undefined> {
     await agent.refresh();
     if (this.#work.stopped.aborted || agent.archivedAt) return;
-    if (check.stopped || check.interruptions.size) {
-      await this.#applyCancellation(agent, check);
+    if (this.#cancellations.has(agent.id)) {
+      await this.#cancellations.apply(agent);
       return 1000;
     }
     if (readTransfer(agent.metadata))
@@ -176,8 +143,8 @@ export class ActionRecovery {
     if (pending.kind === "resume") {
       const result = await checkContinuation(
         agent,
-        pending.delivery,
-        () => !this.#work.stopped.aborted && !check.stopped,
+        pending,
+        () => !this.#work.stopped.aborted && !this.#cancellations.has(agent.id),
       );
       if (result === "confirmed") return;
       if (result === "waiting") return agent.activeTurn && pending.delivery.accepted ? 5000 : 1500;
@@ -227,11 +194,12 @@ export class ActionRecovery {
       check.idleCommand = messageId;
       return 5000;
     }
-    if (!this.#work.stopped.aborted)
+    const text = await resumeText(agent, pending);
+    if (!this.#work.stopped.aborted && !this.#cancellations.has(agent.id))
       await queueContinuation(
         agent,
-        await resumeText(agent, pending),
-        () => !this.#work.stopped.aborted && !check.stopped,
+        text,
+        () => !this.#work.stopped.aborted && !this.#cancellations.has(agent.id),
       );
     return 1500;
   }

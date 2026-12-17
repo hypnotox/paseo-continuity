@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentWork } from "../server/agent-work.ts";
+import { CompactionCancellations } from "../server/cancellations.ts";
 import { queueContinuation } from "../server/continuation.ts";
 import { readIssue } from "../server/notifications.ts";
 import type { PaseoAgentHandle, PaseoApi } from "../server/paseo-types.ts";
@@ -17,7 +18,7 @@ function fixture() {
   }));
   const report = vi.fn();
   const live = vi.fn(() => false);
-  const monitor = new ActionRecovery(work, report, { send }, live);
+  const monitor = new ActionRecovery(work, report, { send }, live, new CompactionCancellations());
   const ref = agent as unknown as PaseoAgentHandle;
   const api = { agents: { ref: () => agent } } as unknown as PaseoApi;
   const observe = () => monitor.watch(api, agent.id);
@@ -244,6 +245,57 @@ describe("action recovery on an agent snapshot", () => {
     await advance(15);
     expect(state.queue).toEqual([]);
     expect(readPending(agent.metadata)).toBeUndefined();
+  });
+
+  it("samples a hold at interruption before waiting for the agent after restart", async () => {
+    const { agent, monitor, api, record, state, work, advance } = fixture();
+    await record("compacting");
+    state.timeline.push(
+      { turnId: "gap", text: "do not replay" },
+      { turnId: undefined, text: "/compact", messageId: "command" },
+    );
+    let held = true;
+    agent.queue.list = async () => ({ held, items: [] });
+    let release = () => {};
+    void work.run(
+      agent.id,
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    await Promise.resolve();
+    const canceled = monitor.turnCanceled(api, agent.id, "gap", "interrupted");
+    held = false;
+    release();
+    await canceled;
+    await advance(15);
+    expect(state.queue).toEqual([]);
+    expect(readPending(agent.metadata)).toBeUndefined();
+  });
+
+  it.each(["stop", "interrupted"])(
+    "remembers a canceled queued command through a failed read (%s)",
+    async (reason) => {
+      const { agent, monitor, api, record, state, advance } = fixture();
+      await record("compact");
+      state.timeline.push({ turnId: "compaction", text: "/compact", messageId: "command" });
+      vi.spyOn(agent, "refresh").mockRejectedValueOnce(new Error("lost reply"));
+      await monitor.turnCanceled(api, agent.id, "compaction", reason).catch(() => {});
+      await advance(15);
+      expect(state.queue).toEqual([]);
+      expect(readPending(agent.metadata)).toBeUndefined();
+    },
+  );
+
+  it("never applies a delayed Stop from one command to its replacement", async () => {
+    const { agent, monitor, api, record } = fixture();
+    await record("compact");
+    const prior = readPending(agent.metadata);
+    if (prior?.kind !== "compact") throw new Error("Missing command");
+    await agent.setMetadata(pendingMetadata({ ...prior, messageId: "replacement" }));
+    await monitor.turnCanceled(api, agent.id, "old", "stop", prior);
+    expect(readPending(agent.metadata)).toMatchObject({ messageId: "replacement" });
   });
 
   it("recovers a user interruption that arrives after restart", async () => {

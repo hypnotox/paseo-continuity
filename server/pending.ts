@@ -40,7 +40,11 @@ const actionSchema = z.discriminatedUnion("kind", [
     startedAt: z.number(),
     afterCompactMessage: z.string(),
   }),
-  z.object({ kind: z.literal("resume"), delivery: deliverySchema }),
+  z.object({
+    kind: z.literal("resume"),
+    commandId: z.string().optional(),
+    delivery: deliverySchema,
+  }),
   z.object({
     kind: z.literal("handoff"),
     turnId: z.string(),
@@ -111,7 +115,8 @@ export async function pendingConflict(
     return `A handoff to agent ${transfer.successorId} is already recorded. Leave the prior task to the successor.`;
   const existing = readPending(agent.metadata);
   if (existing === undefined || !isLive(agent, existing)) return undefined;
-  if (existing.kind === "resume") {
+  // omp can dispatch before its send returns. Do not release the slot until the final write.
+  if (existing.kind === "resume" && existing.delivery.accepted) {
     const { messageId, startedAt } = existing.delivery;
     const queue = await agent.queue.list();
     if (

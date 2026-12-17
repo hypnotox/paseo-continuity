@@ -1,16 +1,10 @@
 import { canceledByCompaction, continueAfterCompaction } from "../shared/guidance.ts";
-import {
-  type Delivery,
-  type DeliveryAgent,
-  deliver,
-  findTimelineRows,
-  newDelivery,
-} from "./delivery.ts";
+import { type DeliveryAgent, deliver, findTimelineRows, newDelivery } from "./delivery.ts";
 import { clearIssue } from "./notifications.ts";
 import type { PaseoAgentHandle } from "./paseo-types.ts";
 import { OWN_MESSAGE_PREFIX, type PendingAction, pendingMetadata, readPending } from "./pending.ts";
 
-type ResumeAgent = DeliveryAgent & Pick<PaseoAgentHandle, "setMetadata">;
+type ResumeAgent = DeliveryAgent & Pick<PaseoAgentHandle, "metadata" | "setMetadata">;
 
 export async function rememberInterruption(
   agent: Pick<PaseoAgentHandle, "metadata" | "setMetadata">,
@@ -56,20 +50,25 @@ export async function resumeText(
 
 /** Replace the command with a resumable delivery in one metadata write. */
 export async function queueContinuation(agent: ResumeAgent, text: string, canSend?: () => boolean) {
-  const message = newDelivery("continue", text);
-  await agent.setMetadata(pendingMetadata({ kind: "resume", delivery: message }));
+  const command = readPending(agent.metadata);
+  const message = {
+    kind: "resume" as const,
+    delivery: newDelivery("continue", text),
+    ...(command && "messageId" in command ? { commandId: command.messageId } : {}),
+  };
+  await agent.setMetadata(pendingMetadata(message));
   await checkContinuation(agent, message, canSend);
 }
 
 export async function checkContinuation(
   agent: ResumeAgent,
-  message: Delivery,
+  message: Extract<PendingAction, { kind: "resume" }>,
   canSend?: () => boolean,
 ) {
   const result = await deliver(
     agent,
-    message,
-    (delivery) => agent.setMetadata(pendingMetadata({ kind: "resume", delivery })),
+    message.delivery,
+    (delivery) => agent.setMetadata(pendingMetadata({ ...message, delivery })),
     Date.now(),
     canSend,
   );

@@ -5,10 +5,11 @@ import {
   continueAfterCompaction,
   type TurnActionCancellation,
 } from "../shared/guidance.ts";
-import type { AgentWork, TurnEnd } from "./agent-work.ts";
-import { queueContinuation, rememberInterruption, resumeText } from "./continuation.ts";
+import type { AgentWork } from "./agent-work.ts";
+import { CompactionCancellations } from "./cancellations.ts";
+import { queueContinuation, resumeText } from "./continuation.ts";
 import { type DeliveryAgent, findUserMessage } from "./delivery.ts";
-import type { PaseoApi } from "./paseo-types.ts";
+import type { PaseoAgentHandle, PaseoApi } from "./paseo-types.ts";
 import { OWN_MESSAGE_PREFIX, type PendingAction, pendingMetadata, readPending } from "./pending.ts";
 import { type CompactInput, compactCommand, compactsAsAutonomousTurn } from "./providers.ts";
 import {
@@ -23,7 +24,8 @@ import {
 } from "./turn-action.ts";
 
 /** The parts of Paseo's agent handle the after-turn compaction path uses. */
-export type AfterTurnCompactionAgent = TurnActionAgent & DeliveryAgent;
+type AfterTurnCompactionAgent = TurnActionAgent &
+  DeliveryAgent & { readonly queue: Pick<PaseoAgentHandle["queue"], "withdraw"> };
 type Request = Extract<PendingAction, { kind: "compact-after-turn" }>;
 
 /** Paseo operations around the agent; `paseoCompactionContext` binds them, tests substitute them. */
@@ -34,6 +36,7 @@ export interface AfterTurnCompactionContext {
   pause(ms: number, signal?: AbortSignal): Promise<void>;
 }
 
+const compactId = () => `${OWN_MESSAGE_PREFIX}compact-${randomUUID()}`;
 /** How long a Codex compaction turn may run before the continue message is sent anyway. */
 const COMPACTION_TIMEOUT_MS = 15 * 60_000;
 /** Paseo runs Codex's out-of-band work, such as compaction, as turns with this ID prefix. */
@@ -58,6 +61,7 @@ function describe(error: unknown): string {
  */
 export class AfterTurnCompactor {
   readonly #work: AgentWork;
+  readonly cancellations = new CompactionCancellations();
   readonly #finishing = new Set<string>();
   readonly #report: (error: unknown) => void;
 
@@ -142,9 +146,12 @@ export class AfterTurnCompactor {
   }
 
   /** Record the resume notes before sending a command that must never be replayed. */
-  async #sendCompact(context: AfterTurnCompactionContext, action: Request): Promise<boolean> {
+  async #sendCompact(
+    context: AfterTurnCompactionContext,
+    action: Request,
+    messageId: string,
+  ): Promise<boolean> {
     const { agent, provider } = context;
-    const messageId = `${OWN_MESSAGE_PREFIX}compact-${randomUUID()}`;
     try {
       await agent.setMetadata(
         pendingMetadata({
@@ -187,32 +194,28 @@ export class AfterTurnCompactor {
     action: Request,
   ): Promise<(() => Promise<void>) | undefined> {
     const { agent } = context;
-    const canceled: Promise<string>[] = [];
-    let compactionEnded: (end: TurnEnd) => void = () => {};
-    const ended = new Promise<TurnEnd>((resolve) => {
+    const messageId = compactId();
+    let compactionEnded = () => {};
+    const ended = new Promise<void>((resolve) => {
       compactionEnded = resolve;
     });
     let sent = false;
     let recovering = false;
-    let canceledByUser = false;
-    // Watch before the last quiet look, so a user turn that starts in the gap is seen ending.
+    // Observe the hold before an intervening user prompt can release the queue.
     const unwatch = this.#work.watchTurnEnds(agent.id, (end) => {
       if (!sent) return;
-      if (isOutOfBandTurn(end.turnId)) {
-        compactionEnded(end);
-      } else if (end.outcome.kind === "canceled") {
-        // Once recovery starts, a new interruption cannot be caused by this compact.
-        if (recovering || end.outcome.reason !== "interrupted") {
-          canceledByUser = true;
-          return;
-        }
-        canceled.push(
-          this.#recordInterruption(agent, end.turnId).catch((error) => {
-            this.#report(error);
-            return "failed";
-          }),
+      if (end.outcome.kind === "canceled") {
+        this.cancellations.record(
+          agent,
+          messageId,
+          end.turnId,
+          recovering ? "stop" : end.outcome.reason,
         );
+        if (!recovering) {
+          this.#work.run(agent.id, () => this.cancellations.apply(agent)).catch(this.#report);
+        }
       }
+      if (isOutOfBandTurn(end.turnId)) compactionEnded();
     });
     const notQuiet = await quietOrCancellation(
       agent,
@@ -227,7 +230,7 @@ export class AfterTurnCompactor {
       return undefined;
     }
     sent = true;
-    if (!(await this.#sendCompact(context, action))) {
+    if (!(await this.#sendCompact(context, action, messageId))) {
       unwatch();
       return undefined;
     }
@@ -240,34 +243,28 @@ export class AfterTurnCompactor {
           COMPACTION_TIMEOUT_MS,
           AbortSignal.any([stopped, done.signal]),
         );
-        const end = await Promise.race([ended, timeout.then(() => undefined)]);
-        // A stop of the compaction turn is the user's; the agent stays put.
+        await Promise.race([ended, timeout]);
         if (stopped.aborted) return;
         recovering = true;
-        const interruptions = await Promise.all(canceled);
         await this.#work.run(agent.id, async () => {
+          await this.cancellations.apply(agent);
           if (stopped.aborted) return;
-          if (
-            canceledByUser ||
-            end?.outcome.kind === "canceled" ||
-            interruptions.includes("held")
-          ) {
-            await agent.setMetadata(pendingMetadata(null));
-            return;
-          }
-          if (interruptions.includes("failed"))
-            throw new Error("Could not save an interrupted prompt for recovery");
           await agent.refresh();
           const pending = readPending(agent.metadata);
-          if (pending?.kind !== "compacting") return;
+          if (pending?.kind !== "compacting" || pending.messageId !== messageId) return;
+          const canSend = () => !stopped.aborted && !this.cancellations.has(agent.id);
           const text = await resumeText(agent, pending).catch(() =>
-            canceledByUser ? undefined : resumeText(agent, pending),
+            canSend() ? resumeText(agent, pending) : undefined,
           );
           if (stopped.aborted) return;
-          if (text !== undefined && !canceledByUser && !(await agent.queue.list()).held) {
-            await queueContinuation(agent, text, () => !stopped.aborted && !canceledByUser);
-          } else canceledByUser = true;
-          if (canceledByUser) await agent.setMetadata(pendingMetadata(null));
+          if (text !== undefined && canSend()) {
+            if ((await agent.queue.list()).held) {
+              this.cancellations.record(agent, messageId, null, "stop");
+            } else if (canSend()) {
+              await queueContinuation(agent, text, canSend);
+            }
+          }
+          await this.cancellations.apply(agent);
         });
       } finally {
         done.abort();
@@ -296,31 +293,11 @@ export class AfterTurnCompactor {
       if (notQuiet !== undefined) await this.#notify(agent, notQuiet);
       return undefined;
     }
-    if (!(await this.#sendCompact(context, action))) return undefined;
+    if (!(await this.#sendCompact(context, action, compactId()))) return undefined;
     return async () => {
       if (this.#work.stopped.aborted) return;
       await queueContinuation(agent, continueAfterCompaction(action.afterCompactMessage));
     };
-  }
-
-  /** Capture the hold immediately, then keep the interrupted turn ID across restarts. */
-  async #recordInterruption(agent: AfterTurnCompactionAgent, turnId: string | null) {
-    // Do not lose the ID just because the queue RPC failed.
-    const holding = agent.queue
-      .list()
-      .catch(() => agent.queue.list())
-      .then(
-        (result) => result.held,
-        () => undefined,
-      );
-    if (turnId !== null)
-      await this.#work.run(agent.id, async () => {
-        await agent.refresh();
-        await rememberInterruption(agent, turnId);
-      });
-    const held = await holding;
-    if (held === undefined) throw new Error("Could not verify the queue at interruption");
-    return held ? "held" : "recorded";
   }
 
   #notify(agent: TurnActionAgent, cancellation: TurnActionCancellation): Promise<void> {
