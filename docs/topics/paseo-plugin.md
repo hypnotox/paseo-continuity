@@ -94,7 +94,7 @@ Each agent's turn counter counts model steps, compactions, and handoffs since th
 
 ## Agent feed
 
-`AgentFeed` (`server/agent-feed.ts`) holds the one agent-list subscription and fans updates out to the status publisher and the turn counter. The first hook call or subscription handler starts it, since only those receive the Paseo API; concurrent calls share an in-flight start, and a failed start retries on the next call.
+`AgentFeed` (`server/agent-feed.ts`) holds the one agent-list subscription and fans updates out to the status publisher and the turn counter. The first hook call or subscription handler starts it, since only those receive the Paseo API. Concurrent calls share an in-flight start. A failed start retries on the next call. The feed subscribes with background agents included and follows each page of the directory (200 entries per page in Paseo 0.21.6, from the server source). Live updates and removals take precedence over later pages.
 
 ## Status files
 

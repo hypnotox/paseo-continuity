@@ -32,6 +32,7 @@ function fakePaseo(initial: Snapshot[] = []) {
     agents: {
       list: async () => ({
         entries: initial.map((agent) => ({ agent })),
+        pageInfo: { hasMore: false, nextCursor: null },
         subscription: { release: async () => {} },
       }),
       subscribe: (next: (update: PaseoAgentUpdate) => void) => {
@@ -149,6 +150,69 @@ describe("AgentFeed", () => {
     subject.stop();
     emit({ kind: "remove", agentId: "a" });
     expect(seen).toEqual(["upsert", "remove"]);
+  });
+
+  it("includes background agents and replays later pages without overwriting live updates", async () => {
+    const { paseo: working, emit } = fakePaseo([snapshot("a", 10)]);
+    const options: unknown[] = [];
+    const paseo = {
+      agents: {
+        list: async (request: unknown) => {
+          options.push(request);
+          if (options.length === 1) {
+            const first = await working.agents.list({ subscribe: {} });
+            return { ...first, pageInfo: { hasMore: true, nextCursor: "more" } };
+          }
+          emit({ kind: "remove", agentId: "gone" });
+          return {
+            entries: [{ agent: snapshot("gone", 30) }, { agent: snapshot("b", 20) }],
+            pageInfo: { hasMore: false, nextCursor: null },
+          };
+        },
+        subscribe: working.agents.subscribe,
+      },
+    } as unknown as PaseoApi;
+    const seen: string[] = [];
+    const subject = new AgentFeed([
+      (update) => {
+        if (update.kind === "upsert") seen.push(update.agent.id);
+      },
+    ]);
+    await subject.start(paseo);
+    expect(seen).toEqual(["a", "b"]);
+    expect(options[0]).toMatchObject({ includeBackground: true, subscribe: {} });
+    expect(options[1]).toMatchObject({ includeBackground: true, page: { cursor: "more" } });
+    subject.stop();
+  });
+
+  it("releases a subscription if a later page fails and can start again", async () => {
+    const { paseo: working } = fakePaseo();
+    let attempts = 0;
+    let released = 0;
+    const paseo = {
+      agents: {
+        list: async () => {
+          attempts++;
+          if (attempts === 2) throw new Error("failed page");
+          return {
+            entries: [],
+            subscription: {
+              release: async () => {
+                released++;
+              },
+            },
+            pageInfo: { hasMore: attempts === 1, nextCursor: attempts === 1 ? "more" : null },
+          };
+        },
+        subscribe: working.agents.subscribe,
+      },
+    } as unknown as PaseoApi;
+    const subject = new AgentFeed([]);
+    await expect(subject.start(paseo)).rejects.toThrow("failed page");
+    expect(released).toBe(1);
+    await subject.start(paseo);
+    expect(attempts).toBe(3);
+    subject.stop();
   });
 
   it("retries starting after a transient failure on the first agent-list call", async () => {

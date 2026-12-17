@@ -20,8 +20,8 @@ export class AgentFeed {
 
   /** Subscribes once; concurrent callers share the in-flight start, and a failed start retries. */
   start(paseo: PaseoApi): Promise<void> {
-    if (this.#stopped || this.#release !== undefined) return Promise.resolve();
     if (this.#starting !== undefined) return this.#starting;
+    if (this.#stopped || this.#release !== undefined) return Promise.resolve();
     const starting = this.#subscribe(paseo).finally(() => {
       if (this.#starting === starting) this.#starting = undefined;
     });
@@ -30,18 +30,44 @@ export class AgentFeed {
   }
 
   async #subscribe(paseo: PaseoApi): Promise<void> {
-    // Updates reach a client only while it holds an agent-list subscription.
-    const { subscription, entries } = await paseo.agents.list({ subscribe: {} });
+    // A subscription keeps live updates flowing even as we page through the initial agents.
+    const options = { includeBackground: true };
+    const first = await paseo.agents.list({ ...options, subscribe: {} });
     if (this.#stopped) {
-      void subscription.release().catch(() => {});
+      void first.subscription.release().catch(() => {});
       return;
     }
-    const unsubscribe = paseo.agents.subscribe((update) => this.#emit(update));
+    let seen: Set<string> | undefined = new Set();
+    const unsubscribe = paseo.agents.subscribe((update) => {
+      seen?.add(update.kind === "remove" ? update.agentId : update.agent.id);
+      this.#emit(update);
+    });
     this.#release = () => {
       unsubscribe();
-      void subscription.release().catch(() => {});
+      void first.subscription.release().catch(() => {});
     };
-    for (const { agent } of entries) this.#emit({ kind: "upsert", agent });
+    try {
+      let { entries, pageInfo } = first;
+      while (!this.#stopped) {
+        for (const { agent } of entries) {
+          // A live update or removal during paging supersedes a stale snapshot.
+          if (seen.has(agent.id)) continue;
+          seen.add(agent.id);
+          this.#emit({ kind: "upsert", agent });
+        }
+        if (!pageInfo.hasMore || pageInfo.nextCursor === null) break;
+        ({ entries, pageInfo } = await paseo.agents.list({
+          ...options,
+          page: { limit: 200, cursor: pageInfo.nextCursor },
+        }));
+      }
+    } catch (error) {
+      this.#release?.();
+      this.#release = undefined;
+      throw error;
+    } finally {
+      seen = undefined;
+    }
   }
 
   stop(): void {
