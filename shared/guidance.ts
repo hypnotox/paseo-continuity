@@ -69,9 +69,7 @@ export function continueAfterCompaction(instructions: string | undefined): strin
 
 /** Why an action that waits for the end of its turn did not run. */
 export type TurnActionCancellation =
-  | { readonly reason: "messages" }
-  | { readonly reason: "stopped" }
-  | { readonly reason: "failed"; readonly error: string };
+  { readonly reason: "messages" } | { readonly reason: "failed"; readonly error: string };
 
 /** Why a requested handoff did not happen; the old agent stays active. */
 export type HandoffCancellation = TurnActionCancellation | { readonly reason: "subagents" };
@@ -82,8 +80,6 @@ function cancellationCause(cancellation: HandoffCancellation): string {
       return "messages reached you before it ran";
     case "subagents":
       return "you have subagents that are not archived, which archiving this agent would archive or detach. Archive finished subagents, let running ones finish, or use compact_session";
-    case "stopped":
-      return "your turn was stopped or interrupted before it ran";
     case "failed":
       return `it failed: ${cancellation.error}`;
   }

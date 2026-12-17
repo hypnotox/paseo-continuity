@@ -173,6 +173,28 @@ describe("HandoffCoordinator.request", () => {
     });
   });
 
+  it("withdraws a request and its watcher when confirmation fails", async () => {
+    const world = fakeWorld();
+    const coordinator = new HandoffCoordinator(new AgentWork(), report, carry);
+    let reads = 0;
+    Object.assign(world.context.agent, {
+      refresh: async () => {
+        if (++reads === 2) throw new Error("confirmation failed");
+      },
+    });
+    await expect(coordinator.request(world.context, "next", live())).rejects.toThrow(
+      "confirmation failed",
+    );
+    expect(world.state.metadata["paseo-continuity"]).toBeUndefined();
+    world.endTurn();
+    await coordinator.settle(world.context, TURN, completed);
+    expect(world.state.created).toEqual([]);
+    const before = reads;
+    world.queues("later message");
+    await drain();
+    expect(reads).toBe(before);
+  });
+
   it("refuses when the turn was stopped during the call", async () => {
     const world = fakeWorld();
     const stop = new AbortController();
@@ -215,7 +237,7 @@ describe("HandoffCoordinator.settle", () => {
     expect(world.state.queue).toEqual([]);
   });
 
-  it("cancels with a notice when the turn was stopped", async () => {
+  it("leaves a stopped agent idle without sending it a notice", async () => {
     const world = fakeWorld();
     const coordinator = await requested(world);
     world.endTurn();
@@ -223,7 +245,7 @@ describe("HandoffCoordinator.settle", () => {
     expect(world.state.created).toEqual([]);
     expect(world.state.archived).toBe(false);
     expect(world.state.metadata["paseo-continuity"]).toBeUndefined();
-    expect(world.state.queue[0]?.text).toContain("stopped or interrupted");
+    expect(world.state.queue).toEqual([]);
   });
 
   it("cancels when user input was steered into the turn", async () => {
@@ -273,6 +295,24 @@ describe("HandoffCoordinator.settle", () => {
     await coordinator.settle(world.context, TURN, completed);
     expect(world.state.created).toEqual([]);
     expect(world.state.queue[0]?.text).toContain("did not become idle");
+  });
+
+  it("surfaces a failed preflight after the requesting turn", async () => {
+    const world = fakeWorld();
+    const coordinator = await requested(world);
+    world.endTurn();
+    await coordinator.settle(
+      {
+        ...world.context,
+        countLiveSubagents: async () => {
+          throw new Error("subagent lookup failed");
+        },
+      },
+      TURN,
+      completed,
+    );
+    expect(world.state.created).toEqual([]);
+    expect(world.state.queue[0]?.text).toContain("subagent lookup failed");
   });
 
   it("reports a failed creation to the agent", async () => {

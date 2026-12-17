@@ -16,14 +16,14 @@ import {
 import type { AgentWork } from "./agent-work.ts";
 import { type CreationSettings, readCreation } from "./creation.ts";
 import type { JsonValue, PaseoAgent, PaseoAgentHandle, PaseoApi } from "./paseo-types.ts";
-import { isOwnMessage, OWN_MESSAGE_PREFIX, PREDECESSOR_KEY, pendingMetadata } from "./pending.ts";
+import { isOwnMessage, OWN_MESSAGE_PREFIX, PREDECESSOR_KEY } from "./pending.ts";
 import {
   beginTurnAction,
   clearTurnAction,
-  confirmTurnAction,
   hasWaitingMessage,
   lookAfterTurn,
   quietOrCancellation,
+  recordTurnAction,
   refusal,
   sendOwn,
   settleTurnAction,
@@ -148,10 +148,18 @@ export class HandoffCoordinator {
         );
       }
       const userMessageAt = agent.current()?.lastUserMessageAt ?? null;
-      await agent.setMetadata(pendingMetadata({ kind: "handoff", turnId, kickoff, userMessageAt }));
-      this.#watch(context);
-      if (!(await confirmTurnAction(agent, "handoff", turnId, signal))) {
-        await this.#clear(agent);
+      this.#watch(context, turnId);
+      let confirmed = false;
+      try {
+        confirmed = await recordTurnAction(
+          agent,
+          { kind: "handoff", turnId, kickoff, userMessageAt },
+          signal,
+        );
+      } finally {
+        if (!confirmed) this.#unwatch(agent.id);
+      }
+      if (!confirmed) {
         return refusal(
           "The turn ended or another action was recorded, so the handoff was not scheduled.",
         );
@@ -178,6 +186,7 @@ export class HandoffCoordinator {
       const settled = await settleTurnAction(agent, "handoff", turnId, outcome);
       if (settled === undefined) return;
       this.#unwatch(agent.id);
+      if ("stopped" in settled) return;
       if ("cancellation" in settled) return this.#notify(agent, settled.cancellation);
       const { action } = settled;
       if ((agent.current()?.lastUserMessageAt ?? null) !== action.userMessageAt) {
@@ -202,15 +211,15 @@ export class HandoffCoordinator {
     const { agent } = context;
     const notQuiet = await quietOrCancellation(agent, turnId, userMessageAt, context.pause);
     if (notQuiet !== undefined) return this.#notify(agent, notQuiet);
-    if ((await context.countLiveSubagents()) > 0) {
-      return this.#notify(agent, { reason: "subagents" });
-    }
-    const snapshot = agent.current();
-    if (snapshot === null) {
-      return this.#notify(agent, { reason: "failed", error: "Paseo returned no agent snapshot" });
-    }
     let successor: Successor;
     try {
+      if ((await context.countLiveSubagents()) > 0) {
+        return this.#notify(agent, { reason: "subagents" });
+      }
+      const snapshot = agent.current();
+      if (snapshot === null) {
+        return this.#notify(agent, { reason: "failed", error: "Paseo returned no agent snapshot" });
+      }
       // A lost turn counter must not cost the handoff.
       const carried = await this.#carry(context.origin).catch((error: unknown) => {
         this.#report(error);
@@ -266,7 +275,7 @@ export class HandoffCoordinator {
   }
 
   /** Watches the queue while a handoff is pending, so a queued message cancels it ahead of delivery. */
-  #watch(context: HandoffContext): void {
+  #watch(context: HandoffContext, turnId: string): void {
     const { agent } = context;
     this.#unwatch(agent.id);
     const unwatch = agent.queue.subscribe(
@@ -274,7 +283,8 @@ export class HandoffCoordinator {
         if (!hasWaitingMessage(state.items)) return;
         this.#work
           .run(agent.id, async () => {
-            if ((await this.#clear(agent)) === undefined) return;
+            if ((await clearTurnAction(agent, "handoff", turnId)) === undefined) return;
+            this.#unwatch(agent.id);
             await this.#notify(agent, { reason: "messages" });
           })
           .catch(this.#report);
@@ -287,12 +297,6 @@ export class HandoffCoordinator {
   #unwatch(agentId: string): void {
     this.#watches.get(agentId)?.();
     this.#watches.delete(agentId);
-  }
-
-  /** Clears a pending handoff and returns it, or undefined when none was pending. */
-  #clear(agent: HandoffAgent) {
-    this.#unwatch(agent.id);
-    return clearTurnAction(agent, "handoff");
   }
 
   #notify(agent: HandoffAgent, cancellation: HandoffCancellation): Promise<void> {

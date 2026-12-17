@@ -72,6 +72,23 @@ describe("AfterTurnCompactor.request", () => {
     });
   });
 
+  it("cannot execute a request rejected during confirmation", async () => {
+    const codex = fakeCodex();
+    let reads = 0;
+    Object.assign(codex.context.agent, {
+      refresh: async () => {
+        if (++reads === 2) throw new Error("confirmation failed");
+      },
+    });
+    await expect(codex.compactor.request(codex.context, "next", live())).rejects.toThrow(
+      "confirmation failed",
+    );
+    expect(codex.state.metadata[PENDING]).toBeUndefined();
+    codex.endTurn();
+    await codex.compactor.settle(codex.context, TURN, completed);
+    expect(codex.texts()).toEqual([]);
+  });
+
   it("refuses when the turn was stopped during the call", async () => {
     const codex = fakeCodex();
     const stop = new AbortController();
@@ -233,13 +250,13 @@ describe("AfterTurnCompactor.settle (Codex)", () => {
     expect(codex.texts()[0]).toContain("daemon gone");
   });
 
-  it("cancels with a notice when the requesting turn was stopped", async () => {
+  it("does not wake a stopped agent to tell it the request was canceled", async () => {
     const codex = fakeCodex();
     await requested(codex);
     codex.endTurn();
     await codex.compactor.settle(codex.context, TURN, { kind: "canceled", reason: "stop" });
-    expect(codex.texts()).toHaveLength(1);
-    expect(codex.texts()[0]).toContain("stopped or interrupted");
+    expect(codex.texts()).toEqual([]);
+    expect(codex.state.metadata[PENDING]).toBeUndefined();
   });
 
   it("sends nothing more when the compaction turn itself was stopped", async () => {

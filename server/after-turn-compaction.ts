@@ -8,13 +8,12 @@ import {
 } from "../shared/guidance.ts";
 import type { AgentWork, TurnEnd } from "./agent-work.ts";
 import type { PaseoAgentHandle, PaseoApi } from "./paseo-types.ts";
-import { OWN_MESSAGE_PREFIX, pendingMetadata } from "./pending.ts";
+import { OWN_MESSAGE_PREFIX } from "./pending.ts";
 import { compactsAsAutonomousTurn, dropsCompactionInstructions } from "./providers.ts";
 import {
   beginTurnAction,
-  clearTurnAction,
-  confirmTurnAction,
   quietOrCancellation,
+  recordTurnAction,
   refusal,
   sendOwn,
   settleTurnAction,
@@ -98,11 +97,13 @@ export class AfterTurnCompactor {
       if ("refusal" in begun) return refusal(begun.refusal);
       const { turnId } = begun;
       const userMessageAt = agent.current()?.lastUserMessageAt ?? null;
-      await agent.setMetadata(
-        pendingMetadata({ kind: "compact-after-turn", turnId, instructions, userMessageAt }),
-      );
-      if (!(await confirmTurnAction(agent, "compact-after-turn", turnId, signal))) {
-        await clearTurnAction(agent, "compact-after-turn");
+      if (
+        !(await recordTurnAction(
+          agent,
+          { kind: "compact-after-turn", turnId, instructions, userMessageAt },
+          signal,
+        ))
+      ) {
         return refusal(
           "The turn ended or another action was recorded, so compaction was not scheduled.",
         );
@@ -129,7 +130,7 @@ export class AfterTurnCompactor {
     let finish: (() => Promise<void>) | undefined;
     await this.#work.run(agent.id, async () => {
       const settled = await settleTurnAction(agent, "compact-after-turn", turnId, outcome);
-      if (settled === undefined) return;
+      if (settled === undefined || "stopped" in settled) return;
       if ("cancellation" in settled) return this.#notify(agent, settled.cancellation);
       const { action } = settled;
       if ((agent.current()?.lastUserMessageAt ?? null) !== action.userMessageAt) {

@@ -54,33 +54,40 @@ export async function beginTurnAction(
 }
 
 /**
- * Whether a just-recorded action is still in place for its running turn. A
- * stop, or a parallel request, may have settled or replaced it meanwhile.
+ * An unconfirmed request must not execute later. Agents serialize requests and
+ * turn ends through AgentWork. Only remove the action belonging to this turn.
  */
-export async function confirmTurnAction(
+export async function recordTurnAction(
   agent: TurnActionAgent,
-  kind: TurnAction["kind"],
-  turnId: string,
+  action: TurnAction,
   signal: AbortSignal,
 ): Promise<boolean> {
-  await agent.refresh();
-  const recorded = readPending(agent.metadata);
-  return (
-    !signal.aborted &&
-    recorded?.kind === kind &&
-    recorded.turnId === turnId &&
-    agent.activeTurn?.turnId === turnId
-  );
+  if (signal.aborted) return false;
+  let confirmed = false;
+  try {
+    await agent.setMetadata(pendingMetadata(action));
+    await agent.refresh();
+    const recorded = readPending(agent.metadata);
+    confirmed =
+      !signal.aborted &&
+      recorded?.kind === action.kind &&
+      recorded.turnId === action.turnId &&
+      agent.activeTurn?.turnId === action.turnId;
+    return confirmed;
+  } finally {
+    if (!confirmed) await clearTurnAction(agent, action.kind, action.turnId);
+  }
 }
 
 /** Clears a pending action of the kind and returns it, or undefined when none was pending. */
 export async function clearTurnAction<K extends TurnAction["kind"]>(
   agent: TurnActionAgent,
   kind: K,
+  turnId: string,
 ): Promise<ActionOf<K> | undefined> {
   await agent.refresh();
   const pending = readPending(agent.metadata);
-  if (pending?.kind !== kind) return undefined;
+  if (pending?.kind !== kind || pending.turnId !== turnId) return undefined;
   await agent.setMetadata(pendingMetadata(null));
   return pending as ActionOf<K>;
 }
@@ -115,7 +122,9 @@ async function claimTurnAction<K extends TurnAction["kind"]>(
 
 /** A claimed action that may run, or why it must not. */
 export type Settlement<A> =
-  { readonly action: A } | { readonly cancellation: TurnActionCancellation };
+  | { readonly stopped: true }
+  | { readonly action: A }
+  | { readonly cancellation: TurnActionCancellation };
 
 /**
  * Claims the action of the kind when a turn ends and decides whether it may
@@ -130,11 +139,11 @@ export async function settleTurnAction<K extends TurnAction["kind"]>(
 ): Promise<Settlement<ActionOf<K>> | undefined> {
   const claim = await claimTurnAction(agent, kind, endedTurnId);
   if (claim.status === "none") return undefined;
+  if (outcome.kind === "canceled") return { stopped: true };
   if (claim.status === "stale") {
     const error = "the plugin missed the end of the turn that requested it";
     return { cancellation: { reason: "failed", error } };
   }
-  if (outcome.kind === "canceled") return { cancellation: { reason: "stopped" } };
   if (outcome.kind === "failed") {
     return { cancellation: { reason: "failed", error: outcome.error.message } };
   }
@@ -216,7 +225,12 @@ export async function quietOrCancellation(
   userMessageAt: string | null,
   pause: (ms: number) => Promise<void>,
 ): Promise<TurnActionCancellation | undefined> {
-  const quiet = await awaitQuiet(agent, endedTurnId, userMessageAt, pause);
+  let quiet: Awaited<ReturnType<typeof awaitQuiet>>;
+  try {
+    quiet = await awaitQuiet(agent, endedTurnId, userMessageAt, pause);
+  } catch (error) {
+    return { reason: "failed", error: error instanceof Error ? error.message : String(error) };
+  }
   if (quiet === "quiet") return undefined;
   if (quiet === "busy") return { reason: "messages" };
   return { reason: "failed", error: "the agent did not become idle" };
