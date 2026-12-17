@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import {
   type AgentToolResult,
   defineAgentTool,
@@ -9,14 +8,15 @@ import { z } from "zod";
 import {
   HANDOFF_TOOL_DESCRIPTION,
   type HandoffCancellation,
-  handoffArchiveFailed,
   handoffCanceled,
   successorKickoff,
 } from "../shared/guidance.ts";
 import type { AgentWork } from "./agent-work.ts";
 import { type CreationSettings, readCreation } from "./creation.ts";
 import type { JsonValue, PaseoAgent, PaseoAgentHandle, PaseoApi } from "./paseo-types.ts";
-import { isOwnMessage, OWN_MESSAGE_PREFIX, PREDECESSOR_KEY } from "./pending.ts";
+import { isOwnMessage, PREDECESSOR_KEY } from "./pending.ts";
+import { countLiveSubagents } from "./subagents.ts";
+import { beginTransfer } from "./transfer.ts";
 import {
   beginTurnAction,
   clearTurnAction,
@@ -36,7 +36,7 @@ export type HandoffAgent = TurnActionAgent &
     readonly queue: Pick<PaseoAgentHandle["queue"], "subscribe">;
   };
 
-type Successor = Pick<PaseoAgentHandle, "id" | "send" | "archive">;
+type Successor = PaseoAgentHandle;
 
 /** Everything the successor is created with: the old agent's configuration and placement. */
 export interface SuccessorSpec {
@@ -66,20 +66,8 @@ export interface HandoffContext {
   pause(ms: number): Promise<void>;
 }
 
-/** Paseo labels a subagent with its parent's ID. */
-const PARENT_LABEL = "paseo.parent-agent-id";
-
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-/**
- * Whether a subagent keeps the parent from handing off. Archiving the parent
- * archives or detaches every child that is not archived, finished or not;
- * closed children no longer run.
- */
-export function isLiveSubagent(child: Pick<PaseoAgent, "status" | "archivedAt">): boolean {
-  return child.status !== "closed" && !child.archivedAt;
 }
 
 /** The successor keeps the old agent's configuration, workspace, parent, title, and visibility. */
@@ -229,23 +217,30 @@ export class HandoffCoordinator {
     } catch (error) {
       return this.#notify(agent, { reason: "failed", error: describe(error) });
     }
-    // A user prompt may have reached the old agent while the successor was created.
-    if (!(await this.#stillQuiet(agent, successor, turnId, userMessageAt))) return;
+    // Record a boundary before the last quiet check. Only input after this point
+    // can belong to a wake of the retired agent.
+    let cursor: Parameters<typeof beginTransfer>[3];
     try {
-      // The plugin's own message: the session continues, so the turn counter is not reset.
-      await successor.send(successorKickoff(agent.id, kickoff), {
-        messageId: `${OWN_MESSAGE_PREFIX}kickoff-${randomUUID()}`,
-      });
+      const page = await agent.timeline.refetch({ direction: "tail", limit: 1 });
+      if (page.error) throw new Error(page.error);
+      cursor = page.endCursor ?? null;
     } catch (error) {
       await successor.archive().catch(this.#report);
       return this.#notify(agent, { reason: "failed", error: describe(error) });
     }
-    // A user prompt may also have reached the old agent while the kickoff was sent.
     if (!(await this.#stillQuiet(agent, successor, turnId, userMessageAt))) return;
-    try {
-      await agent.archive();
-    } catch (error) {
-      await sendOwn(agent, handoffArchiveFailed(successor.id, describe(error)), "notice");
+    // From here even a lost reply may mean a running successor. Recovery owns
+    // its original ID, the kickoff receipt and retirement of the old agent.
+    const recorded = await beginTransfer(
+      agent,
+      successor,
+      successorKickoff(agent.id, kickoff),
+      cursor,
+      userMessageAt,
+    );
+    if (!recorded) {
+      await successor.archive().catch(this.#report);
+      await this.#notify(agent, { reason: "failed", error: "could not record the successor" });
     }
   }
 
@@ -309,14 +304,7 @@ export function paseoHandoffContext(paseo: PaseoApi, origin: PluginHookAgent): H
   return {
     agent: paseo.agents.ref(origin.id),
     origin,
-    async countLiveSubagents() {
-      // The first 200-entry page far exceeds any real fan-out.
-      const { entries } = await paseo.agents.list({
-        filter: { labels: { [PARENT_LABEL]: origin.id }, includeBackground: true },
-        includeBackground: true,
-      });
-      return entries.filter(({ agent }) => isLiveSubagent(agent)).length;
-    },
+    countLiveSubagents: () => countLiveSubagents(paseo, origin.id),
     createSuccessor(spec) {
       const { provider, modeId, thinkingOptionId, creation } = spec;
       const options = {

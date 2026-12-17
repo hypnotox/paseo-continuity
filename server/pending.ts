@@ -7,6 +7,7 @@ import {
 } from "./delivery.ts";
 import { clearIssue } from "./notifications.ts";
 import type { JsonValue, PaseoAgentHandle, PaseoAgentQueueItem } from "./paseo-types.ts";
+import { readTransfer } from "./transfer.ts";
 
 /** The metadata key under which the plugin records an agent's pending action. */
 const PENDING_KEY = "paseo-continuity";
@@ -105,6 +106,9 @@ export async function pendingConflict(
   agent: Pick<DeliveryAgent, "queue" | "timeline" | "activeTurn"> &
     Pick<PaseoAgentHandle, "metadata" | "setMetadata">,
 ): Promise<string | undefined> {
+  const transfer = readTransfer(agent.metadata);
+  if (transfer)
+    return `A handoff to agent ${transfer.successorId} is already recorded. Leave the prior task to the successor.`;
   const existing = readPending(agent.metadata);
   if (existing === undefined || !isLive(agent, existing)) return undefined;
   if (existing.kind === "resume") {

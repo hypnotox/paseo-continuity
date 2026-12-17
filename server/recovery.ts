@@ -11,6 +11,7 @@ import { findUserMessage } from "./delivery.ts";
 import { alertUser, retryAlert } from "./notifications.ts";
 import type { PaseoAgentHandle, PaseoApi } from "./paseo-types.ts";
 import { pendingMetadata, readPending } from "./pending.ts";
+import { checkTransfer, readTransfer } from "./transfer.ts";
 
 const DELIVERY_PROBLEMS = {
   blocked:
@@ -110,7 +111,7 @@ export class ActionRecovery {
     check.interruptions.clear();
   }
 
-  watch(paseo: PaseoApi, agentId: string): void {
+  watch(paseo: PaseoApi, agentId: string, delayMs = 1000): void {
     if (this.#work.stopped.aborted || this.#checks.has(agentId)) return;
     const check: Check = { errors: 0, stopped: false, interruptions: new Set() };
     this.#checks.set(agentId, check);
@@ -119,7 +120,7 @@ export class ActionRecovery {
       const agent = paseo.agents.ref(agentId);
       let delay: number | undefined;
       try {
-        delay = await this.#work.run(agentId, () => this.#reconcile(agent, check));
+        delay = await this.#work.run(agentId, () => this.#reconcile(paseo, agent, check));
         check.errors = 0;
       } catch (error) {
         this.#report(error);
@@ -138,16 +139,22 @@ export class ActionRecovery {
       if (delay === undefined || this.#work.stopped.aborted) this.#checks.delete(agentId);
       else check.timer = setTimeout(tick, delay);
     };
-    check.timer = setTimeout(tick, 1000);
+    check.timer = setTimeout(tick, delayMs);
   }
 
-  async #reconcile(agent: PaseoAgentHandle, check: Check): Promise<number | undefined> {
+  async #reconcile(
+    paseo: PaseoApi,
+    agent: PaseoAgentHandle,
+    check: Check,
+  ): Promise<number | undefined> {
     await agent.refresh();
     if (this.#work.stopped.aborted || agent.archivedAt) return;
     if (check.stopped || check.interruptions.size) {
       await this.#applyCancellation(agent, check);
       return 1000;
     }
+    if (readTransfer(agent.metadata))
+      return checkTransfer(paseo, agent, this.#notifications, this.#work.stopped);
     const pending = readPending(agent.metadata);
     if (!pending) return retryAlert(agent, this.#notifications);
     if (this.#finishing(agent.id)) return 5000;

@@ -177,10 +177,9 @@ A pill above each agent's composer shows how much the agent did on its own since
 
 Each handoff successor is created with metadata `"paseo-continuity.predecessor"` set to its immediate predecessor's Paseo agent ID (string). Other Paseo plugins see it in `agent.create.before`, `agent.open.before`, `agent.create.after`, and agent snapshots.
 
-- **Immediate predecessor only:** A subsequent handoff points to the agent that handed off, not the original session.
-- **Predecessor is still live at creation:** The old agent stays unarchived during the successor's `agent.create.before` and initial `agent.open.before`, and is archived only after the kickoff is sent and the old agent is confirmed still quiet.
-- **Creation is not proof of completion:** If a message reaches the old agent during creation or kickoff, or sending the kickoff fails, the successor is archived while the old agent continues; a later handoff creates another successor with the same predecessor ID. Avoid irreversible teardown on the predecessor at creation time.
-- Other `paseo-continuity` metadata keys (`"paseo-continuity"`, `"paseo-continuity.creation"`, and `"paseo-continuity.stats"`) are internal.
+- Each new handoff points to its direct predecessor. The predecessor stays live through creation. A late prompt before kickoff can still cancel a handoff, so avoid irreversible cleanup at creation time.
+- The plugin waits for the kickoff to leave the queue and appear in the successor's transcript before archiving the predecessor. If a peer wakes an archived agent, the plugin forwards peer-only input to the current successor with the original sender and archives the old agent again. The old harness can start a request before the plugin sees the wake.
+- A new human prompt stays with the agent you addressed. If delivery or archival cannot be verified, the plugin warns you through Paseo. All continuity metadata except the predecessor ID is internal.
 
 ## Configuration
 
@@ -213,7 +212,7 @@ Invalid JSON or missing fields are logged to hook stderr and fall back to the de
 ## Behavior and limits
 
 - **Turns settle first:** Actions wait for the requesting turn to finish. Stopping a turn cancels a pending compaction or handoff.
-- **User messages take precedence on handoff:** Any queued or steered message cancels a pending handoff and notifies the agent so it can answer you with full context. On Claude Code, Antigravity, and OpenCode, earlier messages keep their place ahead of compaction and the follow-up. On Codex and `omp`, a message arriving before the agent goes quiet cancels compaction with a notice.
+- **User messages take precedence on handoff.** A queued or steered message before kickoff cancels the pending handoff so the original agent can respond. On Claude Code, Antigravity, and OpenCode, earlier messages keep their place ahead of compaction and the follow-up. On Codex and `omp`, a message arriving before the agent goes quiet cancels compaction with a notice.
 - **No handoff with open subagents:** `handoff_session` refuses while non-archived subagents exist (archiving the parent would archive or detach them) and points the agent to `compact_session`.
 - **Pre-existing agents on handoff:** System prompt, MCP servers, and tool policy are captured when an agent is created (`agent.create.before`), so agents created before the plugin was installed hand off without those settings. Captured settings are stored in agent metadata, which is readable through the daemon API (including any credentials in MCP server definitions). Provider options and launch environment are not carried over.
 - **Compaction failures:** Failed compactions still report completed turns on Claude Code and Antigravity, so the post-compaction message is neutral and tells the agent how to recognize if compaction did not run.

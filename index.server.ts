@@ -14,7 +14,8 @@ import { ActionRecovery } from "./server/recovery.ts";
 import { SessionStatsTracker } from "./server/session-stats.ts";
 import { StatusPublisher } from "./server/status-publisher.ts";
 import { StatusStore } from "./server/status-store.ts";
-import { systemGuidance } from "./shared/guidance.ts";
+import { readTransfer } from "./server/transfer.ts";
+import { retiredGuidance, systemGuidance } from "./shared/guidance.ts";
 import { sessionStatsSubscription } from "./shared/stats-contract.ts";
 
 const report = (error: unknown) => console.error("paseo-continuity:", error);
@@ -38,12 +39,11 @@ export default function contribute(server: PluginServerContext) {
       (update) => publisher.apply(update),
       (update) => stats.apply(update),
       (update) => {
-        if (
-          update.kind === "upsert" &&
-          !update.agent.archivedAt &&
-          (readPending(update.agent.metadata) || readIssue(update.agent.metadata)?.retryAt)
-        )
-          recovery.watch(paseo, update.agent.id);
+        if (update.kind !== "upsert" || update.agent.archivedAt) return;
+        const { id, metadata } = update.agent;
+        const transfer = readTransfer(metadata);
+        if (transfer || readPending(metadata) || readIssue(metadata)?.retryAt)
+          recovery.watch(paseo, id, transfer?.phase === "retired" ? 0 : 1000);
       },
     ]);
     feed.start(paseo).catch(report);
@@ -58,10 +58,15 @@ export default function contribute(server: PluginServerContext) {
     begin(paseo);
     if (request.purpose !== "interactive") return;
     publisher.equip(request.agentId);
+    const transfer = readTransfer(request.metadata);
     return {
       ...request,
       tools: [...request.tools, compactTool(request.provider, afterTurnCompactions, work), handoff],
-      appendSystemPrompt: [...(request.appendSystemPrompt ?? []), systemGuidance(toolNames)],
+      appendSystemPrompt: [
+        ...(request.appendSystemPrompt ?? []),
+        systemGuidance(toolNames),
+        ...(transfer?.phase === "retired" ? [retiredGuidance(transfer.successorId)] : []),
+      ],
     };
   });
 
@@ -75,6 +80,7 @@ export default function contribute(server: PluginServerContext) {
   // A person's message or the parent's prompt that starts a turn resets the counter since input.
   server.addHook("agent.turn.before", async ({ agent, turnId }, { paseo }) => {
     begin(paseo);
+    if (readTransfer(agent.metadata)) recovery.watch(paseo, agent.id, 0);
     await stats.turnStarted(agent, turnId, paseo).catch(report);
   });
 
@@ -93,7 +99,7 @@ export default function contribute(server: PluginServerContext) {
     work.turnEnded(agent.id, { turnId, outcome });
     // The payload carries the agent's metadata, so most turn ends need no further call.
     const pending = readPending(agent.metadata);
-    if (pending) recovery.watch(paseo, agent.id);
+    if (pending || readTransfer(agent.metadata)) recovery.watch(paseo, agent.id);
     switch (pending?.kind) {
       // Not awaited: these can outlast Paseo's 30-second hook timeout.
       case "compact":

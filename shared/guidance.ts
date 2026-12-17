@@ -120,10 +120,7 @@ export function successorKickoff(predecessorId: string, kickoff: string): string
   );
 }
 
-/** The notice for an old agent that its successor took over but archiving it failed. */
-export function handoffArchiveFailed(successorId: string, error: string): string {
-  return insertedContext(
-    "handoff",
-    `Your handoff ran: agent ${successorId} took over with your kickoff. Archiving this agent failed (${error}), so it is still open. Do not continue the task here; the user can archive this agent.`,
-  );
+/** Paseo can open an archived predecessor before the plugin sees what woke it. */
+export function retiredGuidance(successorId: string): string {
+  return `Agent ${successorId} took over the previous task. Leave that work to the successor. If only a peer message woke you, end the turn without acting or replying. The plugin handles forwarding. Follow any new human instructions here.`;
 }

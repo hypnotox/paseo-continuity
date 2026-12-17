@@ -5,12 +5,13 @@ import { AgentWork } from "../server/agent-work.ts";
 import {
   type HandoffContext,
   HandoffCoordinator,
-  isLiveSubagent,
   paseoHandoffContext,
   type SuccessorSpec,
   successorSpec,
 } from "../server/handoff.ts";
 import type { PaseoApi } from "../server/paseo-types.ts";
+import { isLiveSubagent } from "../server/subagents.ts";
+import { readTransfer } from "../server/transfer.ts";
 import { drain, fakeAgent, report, TURN } from "./fake-agent.ts";
 
 const ATTACHMENT = { type: "text", mimeType: "text/plain", title: "notes", text: "x" } as never;
@@ -56,6 +57,9 @@ function fakeWorld() {
       state.successors.push(successor);
       return {
         id: "successor",
+        refresh: async () => null,
+        queue: { list: async () => ({ held: false, items: [] }) },
+        timeline: { refetch: async () => ({ entries: [] }) },
         send: async (text: string, options?: { messageId?: string }) => {
           successor.sent.push(text);
           successor.messageIds.push(options?.messageId);
@@ -210,7 +214,7 @@ describe("HandoffCoordinator.request", () => {
 });
 
 describe("HandoffCoordinator.settle", () => {
-  it("creates the successor with the old configuration, sends the kickoff, and archives", async () => {
+  it("creates the successor with the old configuration and records ownership before sending the kickoff", async () => {
     const world = fakeWorld();
     world.state.metadata["paseo-continuity.creation"] = { systemPrompt: "be terse" };
     world.state.metadata["paseo-continuity.predecessor"] = "earlier-agent";
@@ -232,7 +236,12 @@ describe("HandoffCoordinator.settle", () => {
     // The plugin's own message, so the successor's turn counter keeps running.
     expect(world.state.successors[0]?.messageIds[0]).toMatch(/^paseo-continuity-kickoff-/);
     expect(kickoff).toContain("do the next step");
-    expect(world.state.archived).toBe(true);
+    expect(world.state.archived).toBe(false);
+    expect(readTransfer(world.state.metadata)).toMatchObject({
+      phase: "starting",
+      successorId: "successor",
+      delivery: { accepted: true },
+    });
     expect(world.state.metadata["paseo-continuity"]).toBeUndefined();
     expect(world.state.queue).toEqual([]);
   });
@@ -325,6 +334,31 @@ describe("HandoffCoordinator.settle", () => {
     expect(world.state.queue[0]?.text).toContain("no such model");
   });
 
+  it.each([false, true])(
+    "reconciles an initial transfer write error (committed %s)",
+    async (committed) => {
+      const world = fakeWorld();
+      const coordinator = await requested(world);
+      world.endTurn();
+      const save = world.context.agent.setMetadata;
+      let failed = false;
+      Object.assign(world.context.agent, {
+        setMetadata: async (patch: Record<string, JsonValue>) => {
+          if (!failed && readTransfer(patch)) {
+            failed = true;
+            if (committed) await save(patch);
+            throw new Error("storage");
+          }
+          await save(patch);
+        },
+      });
+      await coordinator.settle(world.context, TURN, completed);
+      expect(world.state.successors[0]?.sent).toHaveLength(committed ? 1 : 0);
+      expect(world.state.successors[0]?.archived).toBe(!committed);
+      if (!committed) expect(world.state.queue[0]?.text).toContain("canceled");
+    },
+  );
+
   it("archives the successor when a user prompt reaches the old agent during creation", async () => {
     const world = fakeWorld();
     world.state.onCreate = () => {
@@ -339,66 +373,33 @@ describe("HandoffCoordinator.settle", () => {
     expect(world.state.archived).toBe(false);
   });
 
-  it("archives the successor and keeps the old agent when a prompt starts during kickoff send", async () => {
-    const world = fakeWorld();
-    world.state.onSuccessorSend = () => {
-      world.state.status = "running";
-      world.state.activeTurn = { turnId: "turn-user", startedAt: null };
-    };
-    const coordinator = await requested(world);
-    world.endTurn();
-    await coordinator.settle(world.context, TURN, completed);
-    expect(world.state.successors[0]?.archived).toBe(true);
-    expect(world.state.archived).toBe(false);
-    expect(world.state.queue[0]?.text).toContain("messages reached you");
-  });
+  it.each(["running", "completed", "disconnected"])(
+    "does not roll back a possibly delivered kickoff on late input or lost connection (%s)",
+    async (phase) => {
+      const world = fakeWorld();
+      let recorded = false;
+      world.state.onSuccessorSend = () => {
+        recorded = readTransfer(world.state.metadata)?.phase === "starting";
+        if (phase === "running") {
+          world.state.status = "running";
+          world.state.activeTurn = { turnId: "turn-user", startedAt: null };
+        } else if (phase === "completed") world.state.lastUserMessageAt = "t1";
+        else throw new Error("lost reply");
+      };
+      const coordinator = await requested(world);
+      world.endTurn();
+      await coordinator.settle(world.context, TURN, completed);
+      expect(recorded).toBe(true);
+      expect(world.state.successors[0]?.archived).toBe(false);
+      expect(world.state.archived).toBe(false);
+      expect(world.state.queue).toEqual([]);
+      world.state.activeTurn = { turnId: "late", startedAt: null };
+      const result = await coordinator.request(world.context, "again", live());
+      expect(result.isError).toBe(true);
+      expect(world.state.created).toHaveLength(1);
+    },
+  );
 
-  it("archives the successor when a user prompt completed while kickoff was sent", async () => {
-    const world = fakeWorld();
-    world.state.onSuccessorSend = () => {
-      world.state.lastUserMessageAt = "t1";
-    };
-    const coordinator = await requested(world);
-    world.endTurn();
-    await coordinator.settle(world.context, TURN, completed);
-    expect(world.state.successors[0]?.archived).toBe(true);
-    expect(world.state.archived).toBe(false);
-    expect(world.state.queue[0]?.text).toContain("messages reached you");
-  });
-
-  it("archives the successor and notifies the old agent if the post-kickoff check fails", async () => {
-    const world = fakeWorld();
-    const refresh = world.context.agent.refresh;
-    let failRefresh = false;
-    Object.assign(world.context.agent, {
-      refresh: async () => {
-        if (failRefresh) throw new Error("daemon disconnected");
-        return refresh();
-      },
-    });
-    world.state.onSuccessorSend = () => {
-      failRefresh = true;
-    };
-    const coordinator = await requested(world);
-    world.endTurn();
-    await coordinator.settle(world.context, TURN, completed);
-    expect(world.state.successors[0]?.archived).toBe(true);
-    expect(world.state.archived).toBe(false);
-    expect(world.state.queue[0]?.text).toContain("daemon disconnected");
-  });
-
-  it("tells the old agent when archiving it fails after the successor took over", async () => {
-    const world = fakeWorld();
-    world.state.failArchive = true;
-    const coordinator = await requested(world);
-    world.endTurn();
-    await coordinator.settle(world.context, TURN, completed);
-    expect(world.state.successors[0]?.sent).toHaveLength(1);
-    expect(world.state.queue[0]?.text).toContain("Do not continue the task here");
-  });
-});
-
-describe("a message queued during the handoff turn", () => {
   it("cancels the handoff, leaves queued user messages untouched, and queues the notice after them", async () => {
     const world = fakeWorld();
     const coordinator = await requested(world);
@@ -568,6 +569,20 @@ describe("paseoHandoffContext.createSuccessor", () => {
 });
 
 describe("isLiveSubagent", () => {
+  it("checks children beyond the first page before allowing a handoff", async () => {
+    const pages = [
+      { entries: [{ agent: { status: "closed" } }], pageInfo: { hasMore: true, nextCursor: "c" } },
+      {
+        entries: [{ agent: { status: "running" } }],
+        pageInfo: { hasMore: false, nextCursor: null },
+      },
+    ];
+    const paseo = {
+      agents: { ref: () => ({}), list: async () => pages.shift() },
+    } as unknown as PaseoApi;
+    expect(await paseoHandoffContext(paseo, ORIGIN).countLiveSubagents()).toBe(1);
+  });
+
   it("counts every child that is neither closed nor archived", () => {
     expect(isLiveSubagent({ status: "idle", archivedAt: null })).toBe(true);
     expect(isLiveSubagent({ status: "running", archivedAt: undefined })).toBe(true);
