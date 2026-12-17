@@ -10,12 +10,15 @@ import {
   countsFileName,
   NO_ACTIVITY,
   parseActivityCounts,
+  type Tally,
 } from "../shared/activity.ts";
 import { readJson } from "./files.ts";
 
-/** Occurrence times an integration observed, in epoch milliseconds. */
+export type ObservedStep = number | { readonly at: number; readonly responseId: string };
+
+/** Occurrence times in epoch milliseconds, with identity for multi-block steps. */
 export interface Observed {
-  readonly steps?: readonly number[];
+  readonly steps?: readonly ObservedStep[];
   readonly compactions?: readonly number[];
 }
 
@@ -47,13 +50,33 @@ export async function recordActivity(
   }
 }
 
+/** A later block can outlive the first block in the sliding transcript tail. */
+function addSteps(before: Tally, steps: readonly ObservedStep[]): Tally {
+  const times: number[] = [];
+  const ids = new Map<number, string>();
+  for (const step of steps) {
+    if (typeof step === "number") {
+      times.push(step);
+    } else if (step.responseId !== before.lastResponseId) {
+      times.push(step.at);
+      ids.set(step.at, step.responseId);
+    }
+  }
+  const tally = addOccurrences(before, times);
+  // A re-read can also supply the missing ID for a time-only counts file.
+  if (tally.lastResponseId !== undefined) return tally;
+  const latest = tally.recent.at(-1);
+  const lastResponseId = latest === undefined ? undefined : ids.get(latest);
+  return lastResponseId === undefined ? tally : { ...tally, lastResponseId };
+}
+
 async function writeCounts(key: CountsKey, observed: Observed): Promise<void> {
   const name = countsFileName(key);
   if (name === undefined) return;
   const file = path.join(homedir(), ...COUNTS_DIRECTORY, name);
   const before = parseActivityCounts(await readJson(file)) ?? NO_ACTIVITY;
   const after: ActivityCounts = {
-    steps: addOccurrences(before.steps, observed.steps ?? []),
+    steps: addSteps(before.steps, observed.steps ?? []),
     compactions: addOccurrences(before.compactions, observed.compactions ?? []),
   };
   if (after.steps === before.steps && after.compactions === before.compactions) return;

@@ -1,4 +1,4 @@
-import type { Observed } from "../activity.ts";
+import type { Observed, ObservedStep } from "../activity.ts";
 import { isRecord } from "../json.ts";
 import type { TranscriptReading } from "../sense.ts";
 import { countOf } from "../tokens.ts";
@@ -48,9 +48,10 @@ export function readClaudeTranscript(records: readonly unknown[]): ClaudeTranscr
  * responses, such as for interruptions, are not model steps.
  */
 export function readClaudeActivity(records: readonly unknown[]): Observed {
-  const responses = new Map<string, number>();
+  const responses = new Set<string>();
+  const steps: ObservedStep[] = [];
   const compactions: number[] = [];
-  for (const [index, record] of records.entries()) {
+  for (const record of records) {
     if (!isRecord(record) || record.isSidechain === true) continue;
     const at = typeof record.timestamp === "string" ? Date.parse(record.timestamp) : Number.NaN;
     if (Number.isNaN(at)) continue;
@@ -60,8 +61,13 @@ export function readClaudeActivity(records: readonly unknown[]): Observed {
     }
     if (record.type !== "assistant" || !isRecord(record.message)) continue;
     if (record.message.model === "<synthetic>") continue;
-    const id = typeof record.message.id === "string" ? record.message.id : `record-${index}`;
-    if (!responses.has(id)) responses.set(id, at);
+    const { id } = record.message;
+    if (typeof id !== "string") {
+      steps.push(at);
+    } else if (!responses.has(id)) {
+      responses.add(id);
+      steps.push({ at, responseId: id });
+    }
   }
-  return { steps: [...responses.values()], compactions };
+  return { steps, compactions };
 }

@@ -28,12 +28,12 @@ function isCount(value) {
 }
 function parseTally(value) {
   if (typeof value !== "object" || value === null) return void 0;
-  const { total, recent } = value;
+  const { total, recent, lastResponseId } = value;
   if (!isCount(total) || !Array.isArray(recent) || recent.length > total) return void 0;
   if (!recent.every((time, index) => isCount(time) && (index === 0 || time > recent[index - 1]))) {
     return void 0;
   }
-  return { total, recent };
+  return typeof lastResponseId === "string" ? { total, recent, lastResponseId } : { total, recent };
 }
 function parseActivityCounts(value) {
   if (typeof value !== "object" || value === null) return void 0;
@@ -251,13 +251,30 @@ async function recordActivity(key, observed, warn2) {
     warn2(`paseo-continuity: cannot record activity: ${String(error)}`);
   }
 }
+function addSteps(before, steps) {
+  const times = [];
+  const ids = /* @__PURE__ */ new Map();
+  for (const step of steps) {
+    if (typeof step === "number") {
+      times.push(step);
+    } else if (step.responseId !== before.lastResponseId) {
+      times.push(step.at);
+      ids.set(step.at, step.responseId);
+    }
+  }
+  const tally = addOccurrences(before, times);
+  if (tally.lastResponseId !== void 0) return tally;
+  const latest = tally.recent.at(-1);
+  const lastResponseId = latest === void 0 ? void 0 : ids.get(latest);
+  return lastResponseId === void 0 ? tally : { ...tally, lastResponseId };
+}
 async function writeCounts(key, observed) {
   const name = countsFileName(key);
   if (name === void 0) return;
   const file = path2.join(homedir2(), ...COUNTS_DIRECTORY, name);
   const before = parseActivityCounts(await readJson(file)) ?? NO_ACTIVITY;
   const after = {
-    steps: addOccurrences(before.steps, observed.steps ?? []),
+    steps: addSteps(before.steps, observed.steps ?? []),
     compactions: addOccurrences(before.compactions, observed.compactions ?? [])
   };
   if (after.steps === before.steps && after.compactions === before.compactions) return;
@@ -475,9 +492,10 @@ function readClaudeTranscript(records) {
   return { usage, compactedAt, model };
 }
 function readClaudeActivity(records) {
-  const responses = /* @__PURE__ */ new Map();
+  const responses = /* @__PURE__ */ new Set();
+  const steps = [];
   const compactions = [];
-  for (const [index, record] of records.entries()) {
+  for (const record of records) {
     if (!isRecord(record) || record.isSidechain === true) continue;
     const at = typeof record.timestamp === "string" ? Date.parse(record.timestamp) : Number.NaN;
     if (Number.isNaN(at)) continue;
@@ -487,10 +505,15 @@ function readClaudeActivity(records) {
     }
     if (record.type !== "assistant" || !isRecord(record.message)) continue;
     if (record.message.model === "<synthetic>") continue;
-    const id = typeof record.message.id === "string" ? record.message.id : `record-${index}`;
-    if (!responses.has(id)) responses.set(id, at);
+    const { id } = record.message;
+    if (typeof id !== "string") {
+      steps.push(at);
+    } else if (!responses.has(id)) {
+      responses.add(id);
+      steps.push({ at, responseId: id });
+    }
   }
-  return { steps: [...responses.values()], compactions };
+  return { steps, compactions };
 }
 
 // sensing/claude/hook.ts

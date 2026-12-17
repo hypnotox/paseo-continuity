@@ -7,7 +7,7 @@ const counts = z.object({
   handoffs: z.number().int().nonnegative(),
 });
 
-/** An agent's turn counter: the current view at once, then each change. */
+/** An agent's turn counter: the first available view, then each change. */
 export const sessionStatsSubscription = defineSubscription({
   name: "session-stats",
   input: z.object({ agentId: z.string().min(1) }),

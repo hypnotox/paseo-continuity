@@ -2,16 +2,12 @@ import { type FSWatcher, watch } from "node:fs";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import {
-  type ActivityCounts,
-  COUNTS_DIRECTORY,
-  NO_ACTIVITY,
-  parseActivityCounts,
-} from "../shared/activity.ts";
+import { type ActivityCounts, COUNTS_DIRECTORY, parseActivityCounts } from "../shared/activity.ts";
 
 /** Where the plugin reads the sensing integrations' counts; tests substitute it. */
 export interface CountsSource {
-  read(fileName: string): Promise<ActivityCounts>;
+  /** Missing, unreadable, or invalid files give no information about the totals. */
+  read(fileName: string): Promise<ActivityCounts | undefined>;
   remove(fileName: string): Promise<void>;
   /** Calls back with a file's name when it may have changed; returns the cleanup. */
   watch(onChange: (fileName: string) => void, onError: (error: unknown) => void): () => void;
@@ -24,12 +20,12 @@ export interface CountsSource {
 export class CountsStore implements CountsSource {
   readonly #directory = path.join(homedir(), ...COUNTS_DIRECTORY);
 
-  async read(fileName: string): Promise<ActivityCounts> {
+  async read(fileName: string): Promise<ActivityCounts | undefined> {
     try {
       const text = await readFile(path.join(this.#directory, fileName), "utf8");
-      return parseActivityCounts(JSON.parse(text)) ?? NO_ACTIVITY;
+      return parseActivityCounts(JSON.parse(text));
     } catch {
-      return NO_ACTIVITY;
+      return undefined;
     }
   }
 

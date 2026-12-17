@@ -61,7 +61,7 @@ Every integration also counts the agent's model steps (one model response with t
 
 - **Counts files (`shared/activity.ts`, `sensing/activity.ts`):** `~/.cache/paseo-continuity/counts/<agent id>.json`, or `opencode-<session id>.json` for OpenCode, which serves every agent from one shared server without `PASEO_AGENT_ID`; Paseo's session ID for an OpenCode agent is the `ses_…` session ID. Each holds a total and the latest 64 occurrence times per kind, so the plugin can place a moment such as the last user message among them. Unlike status files they outlive the plugin process; the plugin removes them when the agent is archived or removed. Writes are atomic renames, and a failed write only logs.
 - **Only under Paseo:** Hooks and `omp` count only with `PASEO_AGENT_ID` set; OpenCode only when the request's tools include `paseo_compact_session`. Subagents are skipped as for pressure.
-- **Re-reads count once:** Transcript-based counters pass every occurrence in the tail, and only those later than the latest counted time are added, so overlapping hooks of parallel tool calls write the same result.
+- **Re-reading a tail** — Transcript counters add only occurrences later than the latest counted time. The Claude hook also remembers the latest response ID in the step tally. This keeps a later block of that response from counting again once the first block leaves the 1 MiB tail. A legacy tally without the ID learns it on an overlapping read.
 
 | Harness | Steps | Compactions |
 |---|---|---|

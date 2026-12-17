@@ -172,11 +172,11 @@ describe("inputTime", () => {
 });
 
 function fakeCounts(initial: Record<string, ActivityCounts> = {}) {
-  const files = new Map(Object.entries(initial));
+  const files = new Map<string, ActivityCounts | undefined>(Object.entries(initial));
   const removed: string[] = [];
   let notify: ((fileName: string) => void) | undefined;
   const source: CountsSource = {
-    read: async (fileName) => files.get(fileName) ?? NO_ACTIVITY,
+    read: async (fileName) => files.get(fileName),
     remove: async (fileName) => {
       removed.push(fileName);
       files.delete(fileName);
@@ -191,7 +191,7 @@ function fakeCounts(initial: Record<string, ActivityCounts> = {}) {
   return {
     source,
     removed,
-    write(fileName: string, value: ActivityCounts) {
+    write(fileName: string, value: ActivityCounts | undefined) {
       files.set(fileName, value);
       notify?.(fileName);
     },
@@ -303,7 +303,53 @@ describe("SessionStatsTracker", () => {
     await settle();
     tracker.apply(upsert({ id: "a", provider: "opencode", persistence: { sessionId: "ses_1" } }));
     await settle();
-    expect(views.map((view) => view.session.steps)).toEqual([0, 2]);
+    expect(views.map((view) => view.session.steps)).toEqual([2]);
+  });
+
+  it("preserves input totals until OpenCode reports the session and across failed reads", async () => {
+    const saved = withInputTotals(withInput(freshStats("a"), 100), counts([100], [90], 99));
+    const agent = {
+      id: "a",
+      provider: "opencode",
+      metadata: { [STATS_KEY]: statsMetadata(saved) },
+    };
+    const recent = Array.from({ length: 64 }, (_, i) => i + 137);
+    const files = fakeCounts();
+    const tracker = new SessionStatsTracker(files.source, (error) => expect.fail(String(error)));
+    const { paseo, metadata } = fakePaseo();
+    tracker.start(paseo);
+    tracker.apply(upsert(agent));
+    const views: StatsView[] = [];
+    tracker.subscribe("a", (view) => views.push(view));
+    await settle();
+    expect(views).toEqual([]);
+    const hook = hookAgent("a", agent);
+    const pending = await tracker.successorMetadata(hook);
+    expect(pending[STATS_KEY]).toMatchObject({
+      carriedSession: { steps: 100, compactions: 1, handoffs: 1 },
+      carriedSinceInput: { steps: 0, compactions: 0, handoffs: 1 },
+    });
+    tracker.apply(upsert({ ...agent, persistence: { sessionId: "ses_1" } }));
+    await settle();
+    expect(views).toEqual([]);
+    files.write("opencode-ses_1.json", counts(recent, [90, 150], 136));
+    await settle();
+    files.write("opencode-ses_1.json", undefined);
+    const carried = await tracker.successorMetadata(hook);
+    expect(carried[STATS_KEY]).toMatchObject({
+      carriedSession: { steps: 200, compactions: 2, handoffs: 1 },
+      carriedSinceInput: { steps: 100, compactions: 1, handoffs: 1 },
+    });
+    expect(views).toEqual([
+      {
+        session: { steps: 200, compactions: 2, handoffs: 0 },
+        sinceInput: { steps: 100, compactions: 1, handoffs: 0 },
+      },
+    ]);
+    files.write("opencode-ses_1.json", counts([...recent.slice(1), 201], [90, 150], 137));
+    await settle();
+    expect(views.at(-1)?.sinceInput.steps).toBe(101);
+    expect(metadata.has("a")).toBe(false);
   });
 
   it("hands its session to a successor, which adopts it", async () => {
@@ -339,6 +385,20 @@ describe("SessionStatsTracker", () => {
 });
 
 describe("CountsStore", () => {
+  it("distinguishes unavailable counts from a valid zero", async () => {
+    const directory = path.join(homedir(), ".cache", "paseo-continuity", "counts");
+    const store = new CountsStore();
+    await mkdir(path.join(directory, "unreadable.json"), { recursive: true });
+    expect(await store.read("unreadable.json")).toBeUndefined();
+    const file = path.join(directory, "bad.json");
+    await writeFile(file, "{");
+    expect(await store.read("bad.json")).toBeUndefined();
+    await writeFile(file, "{}");
+    expect(await store.read("bad.json")).toBeUndefined();
+    await writeFile(file, JSON.stringify(NO_ACTIVITY));
+    expect(await store.read("bad.json")).toEqual(NO_ACTIVITY);
+  });
+
   it("reads, watches, and removes counts files in the home's counts directory", async () => {
     const directory = path.join(homedir(), ".cache", "paseo-continuity", "counts");
     const store = new CountsStore();
@@ -352,9 +412,9 @@ describe("CountsStore", () => {
     await writeFile(path.join(directory, "a.json"), JSON.stringify(counts([10])));
     await expect.poll(() => changed).toContain("a.json");
     expect(await store.read("a.json")).toEqual(counts([10]));
-    expect(await store.read("missing.json")).toEqual(NO_ACTIVITY);
+    expect(await store.read("missing.json")).toBeUndefined();
     await store.remove("a.json");
-    expect(await store.read("a.json")).toEqual(NO_ACTIVITY);
+    expect(await store.read("a.json")).toBeUndefined();
     unwatch();
   });
 });

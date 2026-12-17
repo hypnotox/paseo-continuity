@@ -100,7 +100,19 @@ function add(a: Counts, b: Counts): Counts {
   };
 }
 
-export function viewOf(stats: SessionStats, counts: ActivityCounts): StatsView {
+export function viewOf(stats: SessionStats, counts: ActivityCounts | undefined): StatsView {
+  // A handoff before the first successful read can still carry everything
+  // counted by predecessors and this agent's totals at the last input.
+  if (counts === undefined) {
+    return {
+      sinceInput: stats.carriedSinceInput,
+      session: add(stats.carriedSession, {
+        steps: stats.input?.steps ?? 0,
+        compactions: stats.input?.compactions ?? 0,
+        handoffs: 0,
+      }),
+    };
+  }
   const own: Counts = {
     steps: counts.steps.total,
     compactions: counts.compactions.total,

@@ -7,6 +7,8 @@
 export interface Tally {
   readonly total: number;
   readonly recent: readonly number[];
+  /** For multi-block responses, the ID of the step at the latest time. */
+  readonly lastResponseId?: string;
 }
 
 /**
@@ -60,12 +62,12 @@ function isCount(value: unknown): value is number {
 
 function parseTally(value: unknown): Tally | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const { total, recent } = value as Record<string, unknown>;
+  const { total, recent, lastResponseId } = value as Record<string, unknown>;
   if (!isCount(total) || !Array.isArray(recent) || recent.length > total) return undefined;
   if (!recent.every((time, index) => isCount(time) && (index === 0 || time > recent[index - 1]))) {
     return undefined;
   }
-  return { total, recent };
+  return typeof lastResponseId === "string" ? { total, recent, lastResponseId } : { total, recent };
 }
 
 /** Parses a counts file's JSON, or returns undefined when it is not one. */

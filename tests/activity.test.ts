@@ -60,6 +60,13 @@ describe("tallies", () => {
   });
 });
 
+const response = (id: string | undefined, at: number, extra: object = {}) => ({
+  type: "assistant",
+  timestamp: iso(at),
+  message: { ...(id === undefined ? {} : { id }), model: "claude", usage: {} },
+  ...extra,
+});
+
 describe("recordActivity", () => {
   let home: string;
   let previousHome: string | undefined;
@@ -91,6 +98,32 @@ describe("recordActivity", () => {
     expect(await readdir(countsDirectory())).toEqual(["a1.json"]);
   });
 
+  it("counts a Claude response once when its first block drops out of the tail", async () => {
+    const key = { kind: "agent", agentId: "a1" } as const;
+    const warn = (message: string) => expect.fail(message);
+    const record = (tail: unknown[]) => recordActivity(key, readClaudeActivity(tail), warn);
+    await record([response("m1", 2), response("m1", 3)]);
+    await record([response("m1", 3), response("m2", 4)]);
+    await record([{ type: "system", subtype: "compact_boundary", timestamp: iso(5) }]);
+    await record([response("m2", 6)]);
+    expect(await read("a1.json")).toMatchObject({
+      steps: { total: 2, recent: [2, 4] },
+      compactions: { total: 1, recent: [5] },
+    });
+    await record([response(undefined, 7)]);
+    await record([response(undefined, 8)]);
+    expect((await read("a1.json")).steps.recent).toEqual([2, 4, 7, 8]);
+  });
+
+  it("learns the last response from a re-read of a legacy time-only tally", async () => {
+    const key = { kind: "agent", agentId: "a1" } as const;
+    const warn = (message: string) => expect.fail(message);
+    await recordActivity(key, { steps: [1, 2] }, warn);
+    await recordActivity(key, readClaudeActivity([response("m1", 2), response("m1", 3)]), warn);
+    await recordActivity(key, readClaudeActivity([response("m1", 3), response("m2", 4)]), warn);
+    expect((await read("a1.json")).steps.recent).toEqual([1, 2, 4]);
+  });
+
   it("reports a failure instead of throwing", async () => {
     const warnings: string[] = [];
     // A directory where the file should be makes the write fail.
@@ -108,13 +141,6 @@ describe("recordActivity", () => {
 });
 
 describe("readClaudeActivity", () => {
-  const response = (id: string | undefined, at: number, extra: object = {}) => ({
-    type: "assistant",
-    timestamp: iso(at),
-    message: { ...(id === undefined ? {} : { id }), model: "claude", usage: {} },
-    ...extra,
-  });
-
   it("counts each main-chain response once, at its first record, and each compaction", () => {
     const activity = readClaudeActivity([
       { type: "user", timestamp: iso(1) },
@@ -126,7 +152,10 @@ describe("readClaudeActivity", () => {
       { type: "system", subtype: "compact_boundary", timestamp: iso(7) },
       response(undefined, 8),
     ]);
-    expect(activity).toEqual({ steps: [2, 4, 8], compactions: [7] });
+    expect(activity).toEqual({
+      steps: [{ at: 2, responseId: "m1" }, { at: 4, responseId: "m2" }, 8],
+      compactions: [7],
+    });
   });
 });
 
