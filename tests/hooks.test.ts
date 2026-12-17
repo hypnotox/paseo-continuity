@@ -29,6 +29,14 @@ async function readCounts(name: string) {
   return JSON.parse(await readFile(file, "utf8"));
 }
 
+async function history() {
+  const file = path.join(home, ".cache", "paseo-continuity", "history", "agent-1.jsonl");
+  return (await readFile(file, "utf8"))
+    .trim()
+    .split("\n")
+    .map((line): unknown => JSON.parse(line));
+}
+
 function runHook(bundle: string, input: object, env: Record<string, string> = {}): string {
   const { PASEO_AGENT_ID: _agent, ...inherited } = process.env;
   const result = spawnSync(process.execPath, [path.join(root, "dist", bundle)], {
@@ -75,8 +83,15 @@ describe("the Claude Code hook", () => {
     const counts = await readCounts("agent-1.json");
     expect(counts.steps.total).toBeGreaterThan(0);
     expect(counts.compactions.total).toBe(1);
-    // A second run over the same transcript adds nothing.
-    runHook("claude-hook.mjs", input, paseo);
+    expect(await history()).toEqual([
+      [Date.parse("2026-12-08T22:08:04.826Z"), "compaction"],
+      [Date.parse("2026-12-08T22:08:30.090Z"), 25420, 367000, "critical"],
+    ]);
+    // Stop measures without consuming the next notice. A second read cannot add another compaction.
+    expect(runHook("claude-hook.mjs", input, paseo)).toContain("pressure=critical");
+    expect(
+      (await history()).filter((row) => Array.isArray(row) && row[1] === "compaction"),
+    ).toHaveLength(1);
     expect(await readCounts("agent-1.json")).toEqual(counts);
   });
 
@@ -84,6 +99,7 @@ describe("the Claude Code hook", () => {
     runHook("claude-hook.mjs", { ...input, agent_id: "sub-1" }, { PASEO_AGENT_ID: "agent-1" });
     runHook("claude-hook.mjs", input);
     await expect(readCounts("agent-1.json")).rejects.toThrow();
+    await expect(history()).rejects.toThrow();
   });
 });
 
@@ -111,6 +127,12 @@ describe("the Antigravity hook", () => {
     runHook("antigravity-hook.mjs", input, { PASEO_AGENT_ID: "agent-1" });
     runHook("antigravity-hook.mjs", input, { PASEO_AGENT_ID: "agent-1" });
     expect((await readCounts("agent-1.json")).steps.total).toBe(2);
+    expect(await history()).toContainEqual([
+      Date.parse("2026-12-08T22:12:32Z"),
+      10685,
+      null,
+      "critical",
+    ]);
   });
 });
 
@@ -138,6 +160,12 @@ describe("the Codex hook", () => {
   it("counts steps for the Paseo plugin at Stop", async () => {
     const stop = { ...input, hook_event_name: "Stop" };
     expect(runHook("codex-hook.mjs", stop, { PASEO_AGENT_ID: "agent-1" })).toBe("");
+    expect(await history()).toContainEqual([
+      Date.parse("2026-12-08T22:08:48.096Z"),
+      9500,
+      244800,
+      "critical",
+    ]);
     expect((await readCounts("agent-1.json")).steps.total).toBe(2);
   });
 });

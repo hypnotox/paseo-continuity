@@ -32,6 +32,8 @@ export interface UsageSample extends ContextUsage {
 }
 
 export interface Observation {
+  /** Accepted samples include unchanged levels and exclude stale readings after a reset. */
+  readonly sample?: UsageSample;
   readonly state: PressureState;
   /** The new level to announce, when it changed. */
   readonly announce: PressureLevel | undefined;
@@ -56,6 +58,6 @@ export function observe(
     return { state, announce: undefined };
   }
   const level = pressureLevel(sample, thresholds);
-  if (level === state.level) return { state, announce: undefined };
-  return { state: { ...state, level }, announce: level };
+  if (level === state.level) return { sample, state, announce: undefined };
+  return { sample, state: { ...state, level }, announce: level };
 }

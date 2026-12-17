@@ -1,10 +1,11 @@
 import { agentCountsKey, recordActivity } from "../activity.ts";
+import { recordHistory } from "../history.ts";
 import { thresholdsFrom } from "../thresholds.ts";
 import {
   type OmpAgentIdentity,
   type OmpContextBreakdown,
   type OmpContextUsage,
-  ompPressureNotice,
+  senseOmp,
 } from "./sensing.ts";
 
 /** Minimal slice of omp's extension API used by context-pressure sensing. */
@@ -88,18 +89,22 @@ export default function paseoContinuityExtension(pi: OmpExtensionApi): void {
       }
       const usage = hasBreakdownCore(breakdown) ? undefined : ctx.getContextUsage?.();
       const activeTools = pi.getActiveTools?.() ?? [];
-      const notice = ompPressureNotice(
-        { agent: ctx.agent, breakdown, usage, activeTools },
-        thresholds,
-      );
-      if (notice === undefined) return undefined;
+      const result = senseOmp({ agent: ctx.agent, breakdown, usage, activeTools }, thresholds);
+      if (!result) return undefined;
+      if (countsKey)
+        await recordHistory(
+          countsKey,
+          [[Date.now(), result.usage.usedTokens, result.usage.limitTokens ?? null, result.level]],
+          warn,
+        );
+      if (result.notice === undefined) return undefined;
       return {
         messages: [
           ...event.messages,
           {
             role: "custom",
             customType: CUSTOM_TYPE,
-            content: notice,
+            content: result.notice,
             display: false,
             timestamp: Date.now(),
           },

@@ -44,17 +44,17 @@ async function main(): Promise<void> {
   const { session_id: sessionId, transcript_path: transcriptPath, cwd } = input;
   if (typeof sessionId !== "string" || typeof transcriptPath !== "string") return;
   const countsKey = agentCountsKey(process.env);
-  // Stop only counts the turn's last response, which no tool hook sees.
+  // Stop records the last step and pressure without inserting a notice.
   if (event === "Stop" && countsKey === undefined) return;
   const records = await readJsonLinesTail(transcriptPath, warn);
   if (countsKey !== undefined) await recordActivity(countsKey, readClaudeActivity(records), warn);
-  if (event === "Stop") return;
   // The hook's cwd follows the agent into subdirectories; project settings live at the root.
   const projectDir = process.env.CLAUDE_PROJECT_DIR || (typeof cwd === "string" ? cwd : undefined);
   const settings = await readSettings(projectDir);
   const transcript = readClaudeTranscript(records);
   const notice = await runSensing({
     env: process.env,
+    endOfTurn: event === "Stop",
     harness: "claude",
     sessionId,
     transcript,

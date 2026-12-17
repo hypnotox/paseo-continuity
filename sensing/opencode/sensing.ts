@@ -1,6 +1,7 @@
 import type { CountsKey } from "../../shared/activity.ts";
 import { type AdviceAudience, pressureResetNotice } from "../../shared/advice.ts";
 import type { ContinuityToolName } from "../../shared/guidance.ts";
+import type { Reading } from "../../shared/history.ts";
 import type { Thresholds } from "../../shared/pressure.ts";
 import { type PressureState, parsePressureState } from "../../shared/pressure-state.ts";
 import type { Observed } from "../activity.ts";
@@ -51,6 +52,7 @@ export interface SensingOptions {
   readonly host: OpenCodeHost;
   /** Records a Paseo session's activity for the Paseo plugin. */
   readonly record: (key: CountsKey, observed: Observed) => Promise<void>;
+  readonly recordReading: (key: CountsKey, reading: Reading) => Promise<void>;
   readonly thresholds: Thresholds;
   /** OpenCode's configuration documents, lowest precedence first. */
   readonly readConfigs: () => Promise<readonly unknown[]>;
@@ -135,6 +137,10 @@ export class OpenCodeSensing {
       limitTokens,
       thresholds: this.options.thresholds,
     });
+    if (underPaseo && result.reading) {
+      await this.options.recordReading({ kind: "opencode", sessionId: sessionID }, result.reading);
+      if (!current()) return undefined;
+    }
     const line = result.notice ?? (result.cleared ? pressureResetNotice() : undefined);
     if (!changed(before, result.state)) return line;
     const writing = this.publish(sessionID, line, result.state);

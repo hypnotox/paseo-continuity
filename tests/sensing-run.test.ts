@@ -43,6 +43,39 @@ const run = (env: Record<string, string>, usedTokens = 300_000, limitTokens = 36
 const agents = () => path.join(home, ".cache/paseo-continuity/agents");
 
 describe("runSensing", () => {
+  it("records every fresh reading at the same pressure and skips stale values after compaction", async () => {
+    const env = { PASEO_AGENT_ID: "agent-1" };
+    const pass = (at: number, compactedAt?: number) =>
+      runSensing({
+        env,
+        harness: "codex",
+        sessionId: "private-name",
+        transcript: { usage: { observedAt: at, usedTokens: 300000 + at }, compactedAt },
+        limitFor: () => 367000,
+        warn: (error) => expect.fail(error),
+      });
+    expect(await pass(1)).toContain("pressure=high");
+    expect(await pass(2)).toBeUndefined();
+    expect(await pass(3, 4)).toBeUndefined();
+    const file = path.join(home, ".cache", "paseo-continuity", "history", "agent-1.jsonl");
+    expect(
+      (await readFile(file, "utf8"))
+        .trim()
+        .split("\n")
+        .map((row): unknown => JSON.parse(row)),
+    ).toEqual([
+      [1, 300001, 367000, "high"],
+      [2, 300002, 367000, "high"],
+    ]);
+  });
+
+  it("still announces when the history directory is unavailable", async () => {
+    const dir = path.join(home, ".cache", "paseo-continuity");
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, "history"), "blocked");
+    expect(await run({ PASEO_AGENT_ID: "a" }).result).toContain("pressure=high");
+  });
+
   it("announces a level once per session outside Paseo, in a hashed state file", async () => {
     expect(await run({}).result).toContain("pressure=high");
     expect(await run({}).result).toBeUndefined();

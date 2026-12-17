@@ -21,16 +21,16 @@ async function main(): Promise<void> {
   const { session_id: sessionId, transcript_path: transcriptPath } = input;
   if (typeof sessionId !== "string" || typeof transcriptPath !== "string") return;
   const countsKey = agentCountsKey(process.env);
-  // Stop only counts the turn's last response, which no tool hook sees.
+  // Stop records the last step and pressure without inserting a notice.
   if (event === "Stop" && countsKey === undefined) return;
   const records = await readJsonLinesTail(transcriptPath, warn);
   if (countsKey !== undefined) await recordActivity(countsKey, readCodexActivity(records), warn);
-  if (event === "Stop") return;
   const configs = await readCodexConfigs(process.env);
   const rollout = readCodexRollout(records);
   const settings = codexCompactionSettings(configs);
   const notice = await runSensing({
     env: process.env,
+    endOfTurn: event === "Stop",
     harness: "codex",
     sessionId,
     transcript: rollout,

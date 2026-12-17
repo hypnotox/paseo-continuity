@@ -1,9 +1,12 @@
 import { type Harness, readState, readStatus, type StateKey, writeState } from "./files.ts";
+import { recordHistory } from "./history.ts";
 import { sense, type TranscriptReading } from "./sense.ts";
 import { type Env, thresholdsFrom } from "./thresholds.ts";
 
 export interface HookRun {
   readonly env: Env;
+  /** At Stop, take the last reading without consuming the next alert. */
+  readonly endOfTurn?: boolean;
   readonly harness: Harness;
   readonly sessionId: string;
   readonly transcript: TranscriptReading;
@@ -34,6 +37,9 @@ export async function runSensing(run: HookRun): Promise<string | undefined> {
     limitTokens: run.limitFor(status?.usage?.windowTokens),
     thresholds: thresholdsFrom(run.env, run.warn),
   });
+  if (agentId && result.reading)
+    await recordHistory({ kind: "agent", agentId }, [result.reading], run.warn);
+  if (run.endOfTurn) return undefined;
   if (result.state.level !== before.level || result.state.compactedAt !== before.compactedAt) {
     await writeState(key, result.state);
   }

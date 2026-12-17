@@ -1,4 +1,5 @@
 import { type AdviceAudience, pressureNotice } from "../shared/advice.ts";
+import type { Reading } from "../shared/history.ts";
 import type { Thresholds } from "../shared/pressure.ts";
 import { afterCompaction, observe, type PressureState } from "../shared/pressure-state.ts";
 import type { AgentStatus } from "../shared/status.ts";
@@ -23,6 +24,7 @@ export interface SenseInput {
 }
 
 export interface SenseResult {
+  readonly reading?: Reading;
   readonly state: PressureState;
   /** The pressure line to insert, when the level changed. */
   readonly notice: string | undefined;
@@ -71,9 +73,20 @@ export function sense(input: SenseInput): SenseResult {
   if (usage === undefined) return { state, notice: undefined, cleared };
   const sample = { ...usage, limitTokens: input.limitTokens };
   const observation = observe(state, sample, input.thresholds);
-  if (observation.announce === undefined) {
-    return { state: observation.state, notice: undefined, cleared };
-  }
-  const notice = pressureNotice(sample, observation.announce, input.audience);
-  return { state: observation.state, notice, cleared };
+  if (!observation.sample) return { state, notice: undefined, cleared };
+  const notice =
+    observation.announce === undefined
+      ? undefined
+      : pressureNotice(sample, observation.announce, input.audience);
+  return {
+    reading: [
+      sample.observedAt,
+      sample.usedTokens,
+      sample.limitTokens ?? null,
+      observation.state.level,
+    ],
+    state: observation.state,
+    notice,
+    cleared,
+  };
 }

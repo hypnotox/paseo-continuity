@@ -98,6 +98,18 @@ describe("recordActivity", () => {
     expect(await readdir(countsDirectory())).toEqual(["a1.json"]);
   });
 
+  it("keeps every compaction time even beyond the counter's recent tail", async () => {
+    const key = { kind: "opencode", sessionId: "ses_1" } as const;
+    const warn = (message: string) => expect.fail(message);
+    const compactions = Array.from({ length: 200 }, (_, i) => i + 1);
+    await recordActivity(key, { compactions }, warn);
+    await recordActivity(key, { steps: [201], compactions }, warn);
+    const file = path.join(home, ".cache", "paseo-continuity", "history", "opencode-ses_1.jsonl");
+    expect((await readFile(file, "utf8")).trim().split("\n")).toEqual(
+      compactions.map((at) => JSON.stringify([at, "compaction"])),
+    );
+  });
+
   it("counts a Claude response once when its first block drops out of the tail", async () => {
     const key = { kind: "agent", agentId: "a1" } as const;
     const warn = (message: string) => expect.fail(message);

@@ -2,17 +2,20 @@
 
 // sensing/activity.ts
 import { randomUUID } from "node:crypto";
-import { mkdir as mkdir2, rename as rename2, writeFile as writeFile2 } from "node:fs/promises";
-import { homedir } from "node:os";
-import path from "node:path";
+import { mkdir as mkdir3, rename as rename2, writeFile as writeFile2 } from "node:fs/promises";
+import { homedir as homedir2 } from "node:os";
+import path2 from "node:path";
 
 // shared/activity.ts
 var RECENT_LIMIT = 64;
 var EMPTY_TALLY = { total: 0, recent: [] };
 var NO_ACTIVITY = { steps: EMPTY_TALLY, compactions: EMPTY_TALLY };
-function addOccurrences(tally, times) {
+function freshOccurrences(tally, times) {
   const latest = tally.recent.at(-1) ?? Number.NEGATIVE_INFINITY;
-  const fresh = [...new Set(times)].filter((time) => Number.isFinite(time) && time > latest).sort((a, b) => a - b);
+  return [...new Set(times)].filter((time) => Number.isFinite(time) && time > latest).sort((a, b) => a - b);
+}
+function addOccurrences(tally, times) {
+  const fresh = freshOccurrences(tally, times);
   if (fresh.length === 0) return tally;
   return {
     total: tally.total + fresh.length,
@@ -133,8 +136,8 @@ function observe(state, sample, thresholds = DEFAULT_THRESHOLDS) {
     return { state, announce: void 0 };
   }
   const level = pressureLevel(sample, thresholds);
-  if (level === state.level) return { state, announce: void 0 };
-  return { state: { ...state, level }, announce: level };
+  if (level === state.level) return { sample, state, announce: void 0 };
+  return { sample, state: { ...state, level }, announce: level };
 }
 
 // sensing/files.ts
@@ -146,10 +149,42 @@ async function readJson(file) {
   }
 }
 
+// sensing/history.ts
+import { appendFile, mkdir as mkdir2 } from "node:fs/promises";
+import { homedir } from "node:os";
+import path from "node:path";
+
+// shared/history.ts
+var HISTORY_DIRECTORY = [".cache", "paseo-continuity", "history"];
+function historyFileName(countsName) {
+  return countsName.replace(/\.json$/, ".jsonl");
+}
+
+// sensing/history.ts
+async function recordHistory(key, rows, warn2) {
+  const name = countsFileName(key);
+  if (!name || !rows.length) return;
+  try {
+    const dir = path.join(homedir(), ...HISTORY_DIRECTORY);
+    await mkdir2(dir, { recursive: true });
+    const data = rows.map((row) => JSON.stringify(row)).join("\n");
+    await appendFile(path.join(dir, historyFileName(name)), `${data}
+`);
+  } catch (error) {
+    warn2(`paseo-continuity: cannot record context history: ${String(error)}`);
+  }
+}
+
 // sensing/activity.ts
 async function recordActivity(key, observed, warn2) {
   try {
-    await writeCounts(key, observed);
+    const times = await writeCounts(key, observed);
+    if (times?.length)
+      await recordHistory(
+        key,
+        times.map((at) => [at, "compaction"]),
+        warn2
+      );
   } catch (error) {
     warn2(`paseo-continuity: cannot record activity: ${String(error)}`);
   }
@@ -174,17 +209,18 @@ function addSteps(before, steps) {
 async function writeCounts(key, observed) {
   const name = countsFileName(key);
   if (name === void 0) return;
-  const file = path.join(homedir(), ...COUNTS_DIRECTORY, name);
+  const file = path2.join(homedir2(), ...COUNTS_DIRECTORY, name);
   const before = parseActivityCounts(await readJson(file)) ?? NO_ACTIVITY;
   const after = {
     steps: addSteps(before.steps, observed.steps ?? []),
     compactions: addOccurrences(before.compactions, observed.compactions ?? [])
   };
   if (after.steps === before.steps && after.compactions === before.compactions) return;
-  await mkdir2(path.dirname(file), { recursive: true });
+  await mkdir3(path2.dirname(file), { recursive: true });
   const temporary = `${file}.${randomUUID()}.tmp`;
   await writeFile2(temporary, JSON.stringify(after));
   await rename2(temporary, file);
+  return freshOccurrences(before.compactions, observed.compactions ?? []);
 }
 
 // sensing/thresholds.ts
@@ -201,8 +237,8 @@ function thresholdsFrom(env, warn2) {
 
 // sensing/opencode/config.ts
 import { readFile as readFile2 } from "node:fs/promises";
-import { homedir as homedir2 } from "node:os";
-import path2 from "node:path";
+import { homedir as homedir3 } from "node:os";
+import path3 from "node:path";
 
 // sensing/json.ts
 function isRecord(value) {
@@ -277,15 +313,15 @@ async function readJsonc(file) {
 }
 function rootToDirectory(directory) {
   const chain = [];
-  for (let current = path2.resolve(directory); ; current = path2.dirname(current)) {
+  for (let current = path3.resolve(directory); ; current = path3.dirname(current)) {
     chain.unshift(current);
-    if (path2.dirname(current) === current) return chain;
+    if (path3.dirname(current) === current) return chain;
   }
 }
 var isSet = (value) => value !== void 0 && /^(1|true)$/i.test(value);
 async function readOpenCodeConfigs(directory, env, systemDirectory = SYSTEM_DIRECTORY) {
-  const globalDirectory = env.OPENCODE_CONFIG_DIR || path2.join(env.XDG_CONFIG_HOME || path2.join(homedir2(), ".config"), "opencode");
-  const inDirectory = (base) => NAMES.map((name) => path2.join(base, name));
+  const globalDirectory = env.OPENCODE_CONFIG_DIR || path3.join(env.XDG_CONFIG_HOME || path3.join(homedir3(), ".config"), "opencode");
+  const inDirectory = (base) => NAMES.map((name) => path3.join(base, name));
   const projectDisabled = isSet(
     env.OPENCODE_CONFIG_PROJECT_DISABLE ?? env.OPENCODE_DISABLE_PROJECT_CONFIG
   );
@@ -294,7 +330,7 @@ async function readOpenCodeConfigs(directory, env, systemDirectory = SYSTEM_DIRE
     ...inDirectory(globalDirectory),
     ...env.OPENCODE_CONFIG ? [env.OPENCODE_CONFIG] : [],
     ...chain.flatMap(inDirectory),
-    ...chain.flatMap((base) => inDirectory(path2.join(base, ".opencode")))
+    ...chain.flatMap((base) => inDirectory(path3.join(base, ".opencode")))
   ];
   const [fromFiles, fromSystem] = await Promise.all([
     Promise.all(files.map(readJsonc)),
@@ -363,11 +399,19 @@ function sense(input) {
   if (usage === void 0) return { state, notice: void 0, cleared };
   const sample = { ...usage, limitTokens: input.limitTokens };
   const observation = observe(state, sample, input.thresholds);
-  if (observation.announce === void 0) {
-    return { state: observation.state, notice: void 0, cleared };
-  }
-  const notice = pressureNotice(sample, observation.announce, input.audience);
-  return { state: observation.state, notice, cleared };
+  if (!observation.sample) return { state, notice: void 0, cleared };
+  const notice = observation.announce === void 0 ? void 0 : pressureNotice(sample, observation.announce, input.audience);
+  return {
+    reading: [
+      sample.observedAt,
+      sample.usedTokens,
+      sample.limitTokens ?? null,
+      observation.state.level
+    ],
+    state: observation.state,
+    notice,
+    cleared
+  };
 }
 
 // sensing/opencode/compaction-point.ts
@@ -510,6 +554,10 @@ var OpenCodeSensing = class {
       limitTokens,
       thresholds: this.options.thresholds
     });
+    if (underPaseo && result.reading) {
+      await this.options.recordReading({ kind: "opencode", sessionId: sessionID }, result.reading);
+      if (!current()) return void 0;
+    }
     const line = result.notice ?? (result.cleared ? pressureResetNotice() : void 0);
     if (!changed(before, result.state)) return line;
     const writing = this.publish(sessionID, line, result.state);
@@ -582,6 +630,7 @@ var plugin_default = {
   async setup(ctx) {
     const sensing = new OpenCodeSensing({
       host: ctx,
+      recordReading: (key, reading) => recordHistory(key, [reading], warn),
       record: (key, observed) => recordActivity(key, observed, warn),
       thresholds: thresholdsFrom(process.env, warn),
       readConfigs: () => readOpenCodeConfigs(ctx.location.directory, process.env)

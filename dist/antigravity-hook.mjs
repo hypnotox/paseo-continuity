@@ -2,17 +2,20 @@
 
 // sensing/activity.ts
 import { randomUUID as randomUUID2 } from "node:crypto";
-import { mkdir as mkdir2, rename as rename2, writeFile as writeFile2 } from "node:fs/promises";
-import { homedir as homedir2 } from "node:os";
-import path2 from "node:path";
+import { mkdir as mkdir3, rename as rename2, writeFile as writeFile2 } from "node:fs/promises";
+import { homedir as homedir3 } from "node:os";
+import path3 from "node:path";
 
 // shared/activity.ts
 var RECENT_LIMIT = 64;
 var EMPTY_TALLY = { total: 0, recent: [] };
 var NO_ACTIVITY = { steps: EMPTY_TALLY, compactions: EMPTY_TALLY };
-function addOccurrences(tally, times) {
+function freshOccurrences(tally, times) {
   const latest = tally.recent.at(-1) ?? Number.NEGATIVE_INFINITY;
-  const fresh = [...new Set(times)].filter((time) => Number.isFinite(time) && time > latest).sort((a, b) => a - b);
+  return [...new Set(times)].filter((time) => Number.isFinite(time) && time > latest).sort((a, b) => a - b);
+}
+function addOccurrences(tally, times) {
+  const fresh = freshOccurrences(tally, times);
   if (fresh.length === 0) return tally;
   return {
     total: tally.total + fresh.length,
@@ -136,8 +139,8 @@ function observe(state, sample, thresholds = DEFAULT_THRESHOLDS) {
     return { state, announce: void 0 };
   }
   const level = pressureLevel(sample, thresholds);
-  if (level === state.level) return { state, announce: void 0 };
-  return { state: { ...state, level }, announce: level };
+  if (level === state.level) return { sample, state, announce: void 0 };
+  return { sample, state: { ...state, level }, announce: level };
 }
 
 // shared/status.ts
@@ -235,6 +238,32 @@ async function readJsonLinesTail(file, warn2, maxBytes = 1 << 20) {
   }
 }
 
+// sensing/history.ts
+import { appendFile, mkdir as mkdir2 } from "node:fs/promises";
+import { homedir as homedir2 } from "node:os";
+import path2 from "node:path";
+
+// shared/history.ts
+var HISTORY_DIRECTORY = [".cache", "paseo-continuity", "history"];
+function historyFileName(countsName) {
+  return countsName.replace(/\.json$/, ".jsonl");
+}
+
+// sensing/history.ts
+async function recordHistory(key, rows, warn2) {
+  const name = countsFileName(key);
+  if (!name || !rows.length) return;
+  try {
+    const dir = path2.join(homedir2(), ...HISTORY_DIRECTORY);
+    await mkdir2(dir, { recursive: true });
+    const data = rows.map((row) => JSON.stringify(row)).join("\n");
+    await appendFile(path2.join(dir, historyFileName(name)), `${data}
+`);
+  } catch (error) {
+    warn2(`paseo-continuity: cannot record context history: ${String(error)}`);
+  }
+}
+
 // sensing/activity.ts
 function agentCountsKey(env) {
   const agentId = env.PASEO_AGENT_ID;
@@ -242,7 +271,13 @@ function agentCountsKey(env) {
 }
 async function recordActivity(key, observed, warn2) {
   try {
-    await writeCounts(key, observed);
+    const times = await writeCounts(key, observed);
+    if (times?.length)
+      await recordHistory(
+        key,
+        times.map((at) => [at, "compaction"]),
+        warn2
+      );
   } catch (error) {
     warn2(`paseo-continuity: cannot record activity: ${String(error)}`);
   }
@@ -267,17 +302,18 @@ function addSteps(before, steps) {
 async function writeCounts(key, observed) {
   const name = countsFileName(key);
   if (name === void 0) return;
-  const file = path2.join(homedir2(), ...COUNTS_DIRECTORY, name);
+  const file = path3.join(homedir3(), ...COUNTS_DIRECTORY, name);
   const before = parseActivityCounts(await readJson(file)) ?? NO_ACTIVITY;
   const after = {
     steps: addSteps(before.steps, observed.steps ?? []),
     compactions: addOccurrences(before.compactions, observed.compactions ?? [])
   };
   if (after.steps === before.steps && after.compactions === before.compactions) return;
-  await mkdir2(path2.dirname(file), { recursive: true });
+  await mkdir3(path3.dirname(file), { recursive: true });
   const temporary = `${file}.${randomUUID2()}.tmp`;
   await writeFile2(temporary, JSON.stringify(after));
   await rename2(temporary, file);
+  return freshOccurrences(before.compactions, observed.compactions ?? []);
 }
 
 // sensing/json.ts
@@ -338,11 +374,19 @@ function sense(input) {
   if (usage === void 0) return { state, notice: void 0, cleared };
   const sample = { ...usage, limitTokens: input.limitTokens };
   const observation = observe(state, sample, input.thresholds);
-  if (observation.announce === void 0) {
-    return { state: observation.state, notice: void 0, cleared };
-  }
-  const notice = pressureNotice(sample, observation.announce, input.audience);
-  return { state: observation.state, notice, cleared };
+  if (!observation.sample) return { state, notice: void 0, cleared };
+  const notice = observation.announce === void 0 ? void 0 : pressureNotice(sample, observation.announce, input.audience);
+  return {
+    reading: [
+      sample.observedAt,
+      sample.usedTokens,
+      sample.limitTokens ?? null,
+      observation.state.level
+    ],
+    state: observation.state,
+    notice,
+    cleared
+  };
 }
 
 // sensing/thresholds.ts
@@ -372,6 +416,9 @@ async function runSensing(run) {
     limitTokens: run.limitFor(status?.usage?.windowTokens),
     thresholds: thresholdsFrom(run.env, run.warn)
   });
+  if (agentId && result.reading)
+    await recordHistory({ kind: "agent", agentId }, [result.reading], run.warn);
+  if (run.endOfTurn) return void 0;
   if (result.state.level !== before.level || result.state.compactedAt !== before.compactedAt) {
     await writeState(key, result.state);
   }

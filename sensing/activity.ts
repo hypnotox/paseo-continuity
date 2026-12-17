@@ -8,11 +8,13 @@ import {
   COUNTS_DIRECTORY,
   type CountsKey,
   countsFileName,
+  freshOccurrences,
   NO_ACTIVITY,
   parseActivityCounts,
   type Tally,
 } from "../shared/activity.ts";
 import { readJson } from "./files.ts";
+import { recordHistory } from "./history.ts";
 
 export type ObservedStep = number | { readonly at: number; readonly responseId: string };
 
@@ -44,7 +46,13 @@ export async function recordActivity(
   warn: (message: string) => void,
 ): Promise<void> {
   try {
-    await writeCounts(key, observed);
+    const times = await writeCounts(key, observed);
+    if (times?.length)
+      await recordHistory(
+        key,
+        times.map((at) => [at, "compaction"]),
+        warn,
+      );
   } catch (error) {
     warn(`paseo-continuity: cannot record activity: ${String(error)}`);
   }
@@ -70,7 +78,7 @@ function addSteps(before: Tally, steps: readonly ObservedStep[]): Tally {
   return lastResponseId === undefined ? tally : { ...tally, lastResponseId };
 }
 
-async function writeCounts(key: CountsKey, observed: Observed): Promise<void> {
+async function writeCounts(key: CountsKey, observed: Observed): Promise<number[] | undefined> {
   const name = countsFileName(key);
   if (name === undefined) return;
   const file = path.join(homedir(), ...COUNTS_DIRECTORY, name);
@@ -84,4 +92,5 @@ async function writeCounts(key: CountsKey, observed: Observed): Promise<void> {
   const temporary = `${file}.${randomUUID()}.tmp`;
   await writeFile(temporary, JSON.stringify(after));
   await rename(temporary, file);
+  return freshOccurrences(before.compactions, observed.compactions ?? []);
 }

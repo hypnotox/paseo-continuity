@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -214,6 +214,7 @@ describe("OpenCodeSensing", () => {
   const sensing = (host: OpenCodeHost) =>
     new OpenCodeSensing({
       host,
+      recordReading: async () => {},
       record: async () => {},
       thresholds: LOW,
       readConfigs: async () => [],
@@ -319,6 +320,7 @@ describe("OpenCodeSensing", () => {
     host.messages = [step(10, 100_000)];
     const subject = new OpenCodeSensing({
       host,
+      recordReading: async () => {},
       record: async () => {},
       thresholds: DEFAULT_THRESHOLDS,
       readConfigs: async () => [{ compaction: { buffer: "50%" } }],
@@ -338,6 +340,7 @@ describe("OpenCodeSensing", () => {
     const recorded: unknown[] = [];
     const subject = new OpenCodeSensing({
       host,
+      recordReading: async () => {},
       record: async (key, observed) => {
         recorded.push({ key, observed });
       },
@@ -369,6 +372,7 @@ describe("OpenCodeSensing", () => {
     host.messages = [step(10, 300_000)];
     const subject = new OpenCodeSensing({
       host,
+      recordReading: async () => {},
       record: async () => {},
       thresholds: DEFAULT_THRESHOLDS,
       readConfigs: async () => [],
@@ -419,12 +423,21 @@ describe("the bundled OpenCode plugin", () => {
         },
       },
     });
-    const event = { ...call(), messages: [] as { role: string }[] };
+    vi.stubEnv("HOME", scratch);
+    const event = { ...call({ paseo_compact_session: {} }), messages: [] as { role: string }[] };
     await hook?.(event);
     expect(event.messages).toEqual([
       { role: "system", content: [{ type: "text", text: host.entries.get(ENTRY_KEY) }] },
     ]);
     expect(JSON.stringify(event.messages)).toContain("pressure=high");
+    const file = path.join(
+      scratch,
+      ".cache",
+      "paseo-continuity",
+      "history",
+      "opencode-ses_1.jsonl",
+    );
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual([10, 7000, 136000, "high"]);
   });
 
   it("expires a slow lookup before it can commit a pressure change", async () => {

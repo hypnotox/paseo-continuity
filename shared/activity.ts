@@ -28,16 +28,19 @@ const EMPTY_TALLY: Tally = { total: 0, recent: [] };
 export const NO_ACTIVITY: ActivityCounts = { steps: EMPTY_TALLY, compactions: EMPTY_TALLY };
 
 /**
- * The tally with the occurrences at `times` added, except those not after its
- * latest one. Integrations that read a transcript pass every occurrence the
- * transcript tail shows, so the latest time is the cursor that keeps a
- * re-read from counting an occurrence twice. Equal times count once.
+ * Keep only occurrences later than the last tallied time. Transcript readers
+ * pass the whole tail, so this cursor keeps a second read from counting the
+ * same occurrence again. Equal times count once.
  */
-export function addOccurrences(tally: Tally, times: readonly number[]): Tally {
+export function freshOccurrences(tally: Tally, times: readonly number[]): number[] {
   const latest = tally.recent.at(-1) ?? Number.NEGATIVE_INFINITY;
-  const fresh = [...new Set(times)]
+  return [...new Set(times)]
     .filter((time) => Number.isFinite(time) && time > latest)
     .sort((a, b) => a - b);
+}
+
+export function addOccurrences(tally: Tally, times: readonly number[]): Tally {
+  const fresh = freshOccurrences(tally, times);
   if (fresh.length === 0) return tally;
   return {
     total: tally.total + fresh.length,

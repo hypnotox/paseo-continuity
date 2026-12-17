@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { ompPressureNotice, resolveOmpUsage } from "../sensing/omp/sensing.ts";
+import { type OmpSensingInput, resolveOmpUsage, senseOmp } from "../sensing/omp/sensing.ts";
 
 describe("resolveOmpUsage", () => {
   it("prefers breakdown and uses the lower of thresholdTokens and contextWindow", () => {
@@ -53,7 +53,8 @@ describe("resolveOmpUsage", () => {
   });
 });
 
-describe("ompPressureNotice", () => {
+describe("senseOmp", () => {
+  const ompPressureNotice = (input: OmpSensingInput) => senseOmp(input)?.notice;
   it("stays silent at low pressure and for subagents", () => {
     expect(
       ompPressureNotice({
@@ -116,7 +117,14 @@ describe("the bundled omp extension", () => {
       };
       const handlers = new Map<string, Handler>();
       register({ on: (event, handler) => handlers.set(event, handler) });
-      const main = { agent: { kind: "main" } };
+      const main = {
+        agent: { kind: "main" },
+        getContextBreakdown: async () => ({
+          contextWindow: 200000,
+          thresholdTokens: 140000,
+          usedTokens: 22000,
+        }),
+      };
       await handlers.get("context")?.({ messages: [] }, main);
       await handlers.get("context")?.({ messages: [] }, { agent: { kind: "sub" } });
       const compaction = { compactionEntry: { timestamp: "2026-12-10T10:00:00.000Z" } };
@@ -124,6 +132,19 @@ describe("the bundled omp extension", () => {
       const file = path.join(home, ".cache", "paseo-continuity", "counts", "agent-1.json");
       const counts = JSON.parse(await readFile(file, "utf8"));
       expect(counts.steps.total).toBe(1);
+      const data = await readFile(
+        path.join(home, ".cache", "paseo-continuity", "history", "agent-1.jsonl"),
+        "utf8",
+      );
+      expect(
+        data
+          .trim()
+          .split("\n")
+          .map((line): unknown => JSON.parse(line)),
+      ).toEqual([
+        [expect.any(Number), 22000, 140000, "low"],
+        [Date.parse("2026-12-10T10:00:00.000Z"), "compaction"],
+      ]);
       expect(counts.compactions).toEqual({
         total: 1,
         recent: [Date.parse("2026-12-10T10:00:00.000Z")],

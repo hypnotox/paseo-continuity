@@ -5,6 +5,7 @@ description: How the Claude Code, Antigravity, and Codex hooks, the OpenCode plu
 paths:
   - "sensing/**"
   - "shared/activity.ts"
+  - "shared/history.ts"
   - "dist/**"
   - "scripts/**"
   - "hooks.json"
@@ -22,8 +23,8 @@ Each harness runs a small hook or server plugin that warns the agent mid-turn as
 
 | Harness | Bundle | Event | Injection shape | Subagent handling |
 |---|---|---|---|---|
-| Claude Code | `dist/claude-hook.mjs` | `PostToolUse`; `Stop` (counting only) | `additionalContext` | Skips inputs with `agent_id` |
-| Codex | Installed copy of `dist/codex-hook.mjs` | `PostToolUse`; `Stop` (counting only) | `additionalContext` | Skips inputs with `agent_id` (subagents have own rollout) |
+| Claude Code | `dist/claude-hook.mjs` | `PostToolUse`; `Stop` (metrics only) | `additionalContext` | Skips inputs with `agent_id` |
+| Codex | Installed copy of `dist/codex-hook.mjs` | `PostToolUse`; `Stop` (metrics only) | `additionalContext` | Skips inputs with `agent_id` (subagents have own rollout) |
 | Antigravity | `dist/antigravity-hook.mjs` | `PreInvocation` (once/call) | `systemMessage` step (exact documented fields only—extra fields are silently dropped) | — |
 
 Each hook reads the last 1 MB of the harness transcript and delegates to `runSensing` (`sensing/run.ts`):
@@ -48,7 +49,7 @@ Each hook reads the last 1 MB of the harness transcript and delegates to `runSen
 
 ## omp extension
 
-`dist/omp-extension.mjs` is an in-process `omp` extension (`sensing/omp/extension.ts`, `sensing/omp/sensing.ts`), established with `omp` 19.4.9 and Paseo 0.19.3. It does not read `PASEO_AGENT_ID` or status files because `omp` exposes live usage, auto-compaction thresholds, and active tools directly.
+`dist/omp-extension.mjs` is an in-process `omp` extension (`sensing/omp/extension.ts`, `sensing/omp/sensing.ts`), established with `omp` 19.4.9 and Paseo 0.19.3. It reads `PASEO_AGENT_ID` for local metrics. Pressure sensing uses live usage, auto-compaction thresholds, and active tools directly from `omp`.
 
 - **Hook timing and injection:** Registers `pi.on("context", async (event, ctx) => ...)` and returns a new `{ messages: [...event.messages, customMsg] }` (never mutating `event.messages`) with `role: "custom"`, `customType: "paseo-continuity-pressure"`, and `display: false`. `omp` passes `custom` messages through `convertToLlm` without persisting them in session history, so the extension emits on every model call while pressure is `medium`, `high`, or `critical`, stays silent at `low`, and needs no persisted level state or post-compaction reset notice.
 - **Readings:** Calls `ctx.getContextBreakdown()` for `usedTokens`, `contextWindow`, and `thresholdTokens` (falling back field-by-field to `ctx.getContextUsage()` only when core breakdown fields are absent). Non-positive readings are ignored so cold starts or unset models never trigger false critical notices. Subagents (`ctx.agent?.kind === "sub"`) are skipped.
@@ -72,6 +73,13 @@ Every integration also counts the agent's model steps (one model response with t
 | `omp` | One per `context` event | `session_compact` event (entry timestamp) |
 
 Established with Paseo 0.20.3, Claude Code 2.1.340, Codex 0.175.0, Antigravity 1.5.28, OpenCode 2.5.0, and `omp` 19.4.9 through an isolated daemon with throwaway agents: Claude Code's `Stop` fires at each main turn end with the same `session_id`; Claude Code, `omp`, and the agent process of each provider other than OpenCode carry `PASEO_AGENT_ID`; `omp` runs one process per agent; `omp` emits `session_compact` after every compaction path (read from its bundle). Not established: whether Antigravity's `PreInvocation` also runs for its compaction call, or OpenCode's `context` hook for retries.
+
+## Context history
+
+Under Paseo the integrations append one JSON line per accepted reading to `~/.cache/paseo-continuity/history/<id>.jsonl`, with the same base name as the counts file. Each tuple holds observation time in epoch milliseconds, tokens used, effective limit (null if unknown) and the pressure level under the actual thresholds. Each newly counted compaction adds a time and `"compaction"`, even beyond the tally's 64 recent entries.
+
+- Record unchanged levels too. Skip stale samples from before a reset. Claude Code and Codex also measure at `Stop` without writing notice state. Repeated hook calls may see the same sample.
+- History contains no prompts, responses or tool arguments. A failed append only logs. The graph needs predecessor history after archive, so these files outlive agent counts. No downsampling or expiry is applied.
 
 ## Where each harness compacts
 

@@ -2,6 +2,7 @@ import { pressureNotice } from "../../shared/advice.ts";
 import {
   type ContextUsage,
   DEFAULT_THRESHOLDS,
+  type PressureLevel,
   pressureLevel,
   type Thresholds,
 } from "../../shared/pressure.ts";
@@ -58,19 +59,22 @@ export function resolveOmpUsage(
 }
 
 /**
- * Computes the transient pressure notice for one omp model call, or `undefined`
- * for subagents, unavailable telemetry, and `low` pressure.
+ * Measures each main session model call. Only elevated levels produce notices.
  */
-export function ompPressureNotice(
+export function senseOmp(
   input: OmpSensingInput,
   thresholds: Thresholds = DEFAULT_THRESHOLDS,
-): string | undefined {
+): { usage: ContextUsage; level: PressureLevel; notice: string | undefined } | undefined {
   if (input.agent?.kind === "sub") return undefined;
   const resolved = resolveOmpUsage(input.breakdown, input.usage);
   if (resolved === undefined) return undefined;
   const level = pressureLevel(resolved, thresholds);
-  if (level === "low") return undefined;
+  if (level === "low") return { usage: resolved, level, notice: undefined };
   const hasTools =
     input.activeTools.includes("compact_session") || input.activeTools.includes("handoff_session");
-  return pressureNotice(resolved, level, hasTools ? "tools" : "user");
+  return {
+    usage: resolved,
+    level,
+    notice: pressureNotice(resolved, level, hasTools ? "tools" : "user"),
+  };
 }

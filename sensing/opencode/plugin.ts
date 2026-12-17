@@ -1,6 +1,7 @@
 // OpenCode server plugin: counts a Paseo session's model steps and compactions for the Paseo
 // plugin, and inserts a pressure line when a session's level changes.
 import { recordActivity } from "../activity.ts";
+import { recordHistory } from "../history.ts";
 import { thresholdsFrom } from "../thresholds.ts";
 import { readOpenCodeConfigs } from "./config.ts";
 import { type ContextHookEvent, type OpenCodeHost, OpenCodeSensing } from "./sensing.ts";
@@ -52,6 +53,7 @@ export default {
   async setup(ctx: OpenCodePluginContext): Promise<void> {
     const sensing = new OpenCodeSensing({
       host: ctx,
+      recordReading: (key, reading) => recordHistory(key, [reading], warn),
       record: (key, observed) => recordActivity(key, observed, warn),
       thresholds: thresholdsFrom(process.env, warn),
       readConfigs: () => readOpenCodeConfigs(ctx.location.directory, process.env),

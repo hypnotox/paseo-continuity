@@ -2,17 +2,20 @@
 
 // sensing/activity.ts
 import { randomUUID } from "node:crypto";
-import { mkdir as mkdir2, rename as rename2, writeFile as writeFile2 } from "node:fs/promises";
-import { homedir } from "node:os";
-import path from "node:path";
+import { mkdir as mkdir3, rename as rename2, writeFile as writeFile2 } from "node:fs/promises";
+import { homedir as homedir2 } from "node:os";
+import path2 from "node:path";
 
 // shared/activity.ts
 var RECENT_LIMIT = 64;
 var EMPTY_TALLY = { total: 0, recent: [] };
 var NO_ACTIVITY = { steps: EMPTY_TALLY, compactions: EMPTY_TALLY };
-function addOccurrences(tally, times) {
+function freshOccurrences(tally, times) {
   const latest = tally.recent.at(-1) ?? Number.NEGATIVE_INFINITY;
-  const fresh = [...new Set(times)].filter((time) => Number.isFinite(time) && time > latest).sort((a, b) => a - b);
+  return [...new Set(times)].filter((time) => Number.isFinite(time) && time > latest).sort((a, b) => a - b);
+}
+function addOccurrences(tally, times) {
+  const fresh = freshOccurrences(tally, times);
   if (fresh.length === 0) return tally;
   return {
     total: tally.total + fresh.length,
@@ -124,6 +127,32 @@ async function readJson(file) {
   }
 }
 
+// sensing/history.ts
+import { appendFile, mkdir as mkdir2 } from "node:fs/promises";
+import { homedir } from "node:os";
+import path from "node:path";
+
+// shared/history.ts
+var HISTORY_DIRECTORY = [".cache", "paseo-continuity", "history"];
+function historyFileName(countsName) {
+  return countsName.replace(/\.json$/, ".jsonl");
+}
+
+// sensing/history.ts
+async function recordHistory(key, rows, warn2) {
+  const name = countsFileName(key);
+  if (!name || !rows.length) return;
+  try {
+    const dir = path.join(homedir(), ...HISTORY_DIRECTORY);
+    await mkdir2(dir, { recursive: true });
+    const data = rows.map((row) => JSON.stringify(row)).join("\n");
+    await appendFile(path.join(dir, historyFileName(name)), `${data}
+`);
+  } catch (error) {
+    warn2(`paseo-continuity: cannot record context history: ${String(error)}`);
+  }
+}
+
 // sensing/activity.ts
 function agentCountsKey(env) {
   const agentId = env.PASEO_AGENT_ID;
@@ -131,7 +160,13 @@ function agentCountsKey(env) {
 }
 async function recordActivity(key, observed, warn2) {
   try {
-    await writeCounts(key, observed);
+    const times = await writeCounts(key, observed);
+    if (times?.length)
+      await recordHistory(
+        key,
+        times.map((at) => [at, "compaction"]),
+        warn2
+      );
   } catch (error) {
     warn2(`paseo-continuity: cannot record activity: ${String(error)}`);
   }
@@ -156,17 +191,18 @@ function addSteps(before, steps) {
 async function writeCounts(key, observed) {
   const name = countsFileName(key);
   if (name === void 0) return;
-  const file = path.join(homedir(), ...COUNTS_DIRECTORY, name);
+  const file = path2.join(homedir2(), ...COUNTS_DIRECTORY, name);
   const before = parseActivityCounts(await readJson(file)) ?? NO_ACTIVITY;
   const after = {
     steps: addSteps(before.steps, observed.steps ?? []),
     compactions: addOccurrences(before.compactions, observed.compactions ?? [])
   };
   if (after.steps === before.steps && after.compactions === before.compactions) return;
-  await mkdir2(path.dirname(file), { recursive: true });
+  await mkdir3(path2.dirname(file), { recursive: true });
   const temporary = `${file}.${randomUUID()}.tmp`;
   await writeFile2(temporary, JSON.stringify(after));
   await rename2(temporary, file);
+  return freshOccurrences(before.compactions, observed.compactions ?? []);
 }
 
 // sensing/thresholds.ts
@@ -226,14 +262,18 @@ function resolveOmpUsage(breakdown, usage) {
   const limitTokens = windowTokens !== void 0 && thresholdTokens !== void 0 ? Math.min(thresholdTokens, windowTokens) : thresholdTokens ?? windowTokens;
   return { usedTokens, limitTokens };
 }
-function ompPressureNotice(input, thresholds = DEFAULT_THRESHOLDS) {
+function senseOmp(input, thresholds = DEFAULT_THRESHOLDS) {
   if (input.agent?.kind === "sub") return void 0;
   const resolved = resolveOmpUsage(input.breakdown, input.usage);
   if (resolved === void 0) return void 0;
   const level = pressureLevel(resolved, thresholds);
-  if (level === "low") return void 0;
+  if (level === "low") return { usage: resolved, level, notice: void 0 };
   const hasTools = input.activeTools.includes("compact_session") || input.activeTools.includes("handoff_session");
-  return pressureNotice(resolved, level, hasTools ? "tools" : "user");
+  return {
+    usage: resolved,
+    level,
+    notice: pressureNotice(resolved, level, hasTools ? "tools" : "user")
+  };
 }
 
 // sensing/omp/extension.ts
@@ -263,18 +303,22 @@ function paseoContinuityExtension(pi) {
       }
       const usage = hasBreakdownCore(breakdown) ? void 0 : ctx.getContextUsage?.();
       const activeTools = pi.getActiveTools?.() ?? [];
-      const notice = ompPressureNotice(
-        { agent: ctx.agent, breakdown, usage, activeTools },
-        thresholds
-      );
-      if (notice === void 0) return void 0;
+      const result = senseOmp({ agent: ctx.agent, breakdown, usage, activeTools }, thresholds);
+      if (!result) return void 0;
+      if (countsKey)
+        await recordHistory(
+          countsKey,
+          [[Date.now(), result.usage.usedTokens, result.usage.limitTokens ?? null, result.level]],
+          warn
+        );
+      if (result.notice === void 0) return void 0;
       return {
         messages: [
           ...event.messages,
           {
             role: "custom",
             customType: CUSTOM_TYPE,
-            content: notice,
+            content: result.notice,
             display: false,
             timestamp: Date.now()
           }
