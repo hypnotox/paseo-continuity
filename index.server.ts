@@ -6,9 +6,11 @@ import { compactTool, settleCompaction } from "./server/compaction.ts";
 import { CountsStore } from "./server/counts-store.ts";
 import { recordCreation } from "./server/creation.ts";
 import { HandoffCoordinator, handoffTool, paseoHandoffContext } from "./server/handoff.ts";
+import { readIssue } from "./server/notifications.ts";
 import type { PaseoApi } from "./server/paseo-types.ts";
 import { readPending } from "./server/pending.ts";
 import { ownToolApproval } from "./server/permissions.ts";
+import { ActionRecovery } from "./server/recovery.ts";
 import { SessionStatsTracker } from "./server/session-stats.ts";
 import { StatusPublisher } from "./server/status-publisher.ts";
 import { StatusStore } from "./server/status-store.ts";
@@ -20,20 +22,32 @@ const report = (error: unknown) => console.error("paseo-continuity:", error);
 export default function contribute(server: PluginServerContext) {
   const publisher = new StatusPublisher(new StatusStore(), report);
   const stats = new SessionStatsTracker(new CountsStore(), report);
-  const feed = new AgentFeed([
-    (update) => publisher.apply(update),
-    (update) => stats.apply(update),
-  ]);
-  // The plugin process has one Paseo API for its lifetime, but only hooks and handlers receive it.
-  const begin = (paseo: PaseoApi) => {
-    stats.start(paseo);
-    feed.start(paseo).catch(report);
-  };
   const work = new AgentWork();
   const handoffs = new HandoffCoordinator(work, report, (origin) =>
     stats.successorMetadata(origin),
   );
   const afterTurnCompactions = new AfterTurnCompactor(work, report);
+  const recovery = new ActionRecovery(work, report, server.notifications, (id) =>
+    afterTurnCompactions.isFinishing(id),
+  );
+  // Only hooks and handlers receive the plugin's Paseo API.
+  let feed: AgentFeed | undefined;
+  const begin = (paseo: PaseoApi) => {
+    stats.start(paseo);
+    feed ??= new AgentFeed([
+      (update) => publisher.apply(update),
+      (update) => stats.apply(update),
+      (update) => {
+        if (
+          update.kind === "upsert" &&
+          !update.agent.archivedAt &&
+          (readPending(update.agent.metadata) || readIssue(update.agent.metadata)?.retryAt)
+        )
+          recovery.watch(paseo, update.agent.id);
+      },
+    ]);
+    feed.start(paseo).catch(report);
+  };
   const handoff = handoffTool(handoffs);
   const toolNames = ["compact_session", "handoff_session"] as const;
 
@@ -78,7 +92,9 @@ export default function contribute(server: PluginServerContext) {
     // Before anything else: a running Codex compaction waits for this turn end.
     work.turnEnded(agent.id, { turnId, outcome });
     // The payload carries the agent's metadata, so most turn ends need no further call.
-    switch (readPending(agent.metadata)?.kind) {
+    const pending = readPending(agent.metadata);
+    if (pending) recovery.watch(paseo, agent.id);
+    switch (pending?.kind) {
       // Not awaited: these can outlast Paseo's 30-second hook timeout.
       case "compact":
         work
@@ -93,6 +109,11 @@ export default function contribute(server: PluginServerContext) {
           .settle(paseoCompactionContext(paseo, agent), turnId, outcome)
           .catch(report);
         return;
+      case "compacting":
+      case "resume":
+        if (outcome.kind === "canceled")
+          recovery.turnCanceled(paseo, agent.id, turnId, outcome.reason).catch(report);
+        return;
       case undefined:
         return;
     }
@@ -101,7 +122,7 @@ export default function contribute(server: PluginServerContext) {
   return () => {
     handoffs.stop();
     work.stop();
-    feed.stop();
+    feed?.stop();
     stats.stop();
     return publisher.stop();
   };

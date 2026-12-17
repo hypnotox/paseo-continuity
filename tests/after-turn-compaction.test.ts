@@ -56,6 +56,22 @@ describe("AfterTurnCompactor.request", () => {
     expect(codex.state.queue).toEqual([]);
   });
 
+  it("cannot execute a request if both confirmation and cleanup lose their connection", async () => {
+    const omp = fakeAfterTurn("omp");
+    let reads = 0;
+    Object.assign(omp.agent, {
+      refresh: async () => {
+        if ([2, 3].includes(++reads)) throw new Error("offline");
+      },
+    });
+    await expect(
+      omp.compactor.request(omp.context, { afterCompactMessage: "notes" }, live()),
+    ).rejects.toThrow("offline");
+    omp.endTurn();
+    await omp.compactor.settle(omp.context, TURN, completed);
+    expect(omp.texts()).toEqual([]);
+  });
+
   it("refuses a second request in the same turn", async () => {
     const codex = fakeCodex();
     await requested(codex);
@@ -121,7 +137,7 @@ describe("AfterTurnCompactor.settle (Codex)", () => {
     await drain();
     expect(codex.texts()).toEqual(["/compact"]);
     expect(codex.state.queue[0]?.behavior).toBe("interrupt");
-    expect(codex.state.metadata[PENDING]).toBeUndefined();
+    expect(codex.state.metadata[PENDING]).toMatchObject({ kind: "compacting" });
     codex.turnEnds(COMPACTION_TURN, completed);
     await settled;
     const continued = codex.texts()[1] ?? "";
@@ -272,6 +288,81 @@ describe("AfterTurnCompactor.settle (Codex)", () => {
     expect(codex.state.metadata[PENDING]).toBeUndefined();
   });
 
+  it("remembers a pending resume until the transcript confirms it, including with a peer queued", async () => {
+    const codex = fakeCodex();
+    await requested(codex);
+    codex.endTurn();
+    const settled = codex.compactor.settle(codex.context, TURN, completed);
+    await drain();
+    codex.queues("from a peer");
+    codex.turnEnds(COMPACTION_TURN, completed);
+    await settled;
+    expect(codex.texts()).toEqual([
+      "/compact",
+      "from a peer",
+      expect.stringContaining("resume tests"),
+    ]);
+    expect(codex.state.metadata[PENDING]).toMatchObject({
+      kind: "resume",
+      delivery: { messageId: codex.state.queue.at(-1)?.id, accepted: true },
+    });
+  });
+
+  it("does not revive a stopped compaction when looking up the queue would fail", async () => {
+    const codex = fakeCodex();
+    await requested(codex);
+    codex.endTurn();
+    const settled = codex.compactor.settle(codex.context, TURN, completed);
+    await drain();
+    codex.agent.queue.list = async () => {
+      throw new Error("offline");
+    };
+    codex.turnEnds(COMPACTION_TURN, { kind: "canceled", reason: "stop" });
+    await settled;
+    expect(codex.state.metadata[PENDING]).toBeUndefined();
+  });
+
+  it("honors Stop while saving the resume message", async () => {
+    const codex = fakeCodex();
+    await requested(codex);
+    codex.endTurn();
+    const settled = codex.compactor.settle(codex.context, TURN, completed);
+    await drain();
+    const save = codex.agent.setMetadata;
+    codex.agent.setMetadata = async (patch) => {
+      await save(patch);
+      if (patch[PENDING]) codex.turnEnds("next-turn", { kind: "canceled", reason: "stop" });
+    };
+    codex.turnEnds(COMPACTION_TURN, completed);
+    await settled;
+    expect(codex.texts()).toEqual(["/compact"]);
+    expect(codex.state.metadata[PENDING]).toBeUndefined();
+  });
+
+  it("saves an interrupted turn ID across restart and retries a transient read error", async () => {
+    const codex = fakeCodex();
+    await requested(codex);
+    codex.endTurn();
+    const settled = codex.compactor.settle(codex.context, TURN, completed);
+    await drain();
+    codex.state.timeline = [{ turnId: "gap", text: "recover this input" }];
+    const read = codex.agent.timeline.refetch;
+    let attempts = 0;
+    codex.agent.timeline.refetch = async () => {
+      if (!attempts++) throw new Error("offline");
+      return read();
+    };
+    codex.turnEnds("gap", { kind: "canceled", reason: "interrupted" });
+    await drain();
+    expect(codex.state.metadata[PENDING]).toMatchObject({
+      kind: "compacting",
+      interrupted: ["gap"],
+    });
+    codex.turnEnds(COMPACTION_TURN, completed);
+    await settled;
+    expect(codex.texts()[1]).toContain("recover this input");
+  });
+
   it("sends nothing more when the compaction turn itself was stopped", async () => {
     const codex = fakeCodex();
     await requested(codex);
@@ -281,6 +372,7 @@ describe("AfterTurnCompactor.settle (Codex)", () => {
     codex.turnEnds(COMPACTION_TURN, { kind: "canceled", reason: "stop" });
     await settled;
     expect(codex.texts()).toEqual(["/compact"]);
+    expect(codex.state.metadata[PENDING]).toBeUndefined();
   });
 
   it("sends nothing when the plugin stops while waiting for a quiet agent", async () => {
@@ -307,6 +399,10 @@ describe("AfterTurnCompactor.settle (Codex)", () => {
     codex.work.stop();
     await settled;
     expect(codex.texts()).toEqual(["/compact"]);
+    expect(codex.state.metadata[PENDING]).toMatchObject({
+      kind: "compacting",
+      afterCompactMessage: "resume tests",
+    });
   });
 
   it("keeps an entry whose turn still runs and clears a stale one with a notice", async () => {
@@ -335,7 +431,10 @@ describe("AfterTurnCompactor.settle (omp)", () => {
     expect(continued).not.toContain("preserve the decision");
     expect(continued).toContain("resume tests");
     expect(omp.state.queue[1]?.behavior).toBe("queue");
-    expect(omp.state.metadata[PENDING]).toBeUndefined();
+    expect(omp.state.metadata[PENDING]).toMatchObject({
+      kind: "resume",
+      delivery: { accepted: true },
+    });
   });
 
   it("cancels with a notice when a message was steered into the requesting turn", async () => {

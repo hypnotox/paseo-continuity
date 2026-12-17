@@ -218,7 +218,8 @@ Invalid JSON or missing fields are logged to hook stderr and fall back to the de
 - **Pre-existing agents on handoff:** System prompt, MCP servers, and tool policy are captured when an agent is created (`agent.create.before`), so agents created before the plugin was installed hand off without those settings. Captured settings are stored in agent metadata, which is readable through the daemon API (including any credentials in MCP server definitions). Provider options and launch environment are not carried over.
 - **Compaction failures:** Failed compactions still report completed turns on Claude Code and Antigravity, so the post-compaction message is neutral and tells the agent how to recognize if compaction did not run.
 - **Codex race recovery:** If `/compact` interrupts a user prompt just as it starts, the plugin resends its text after compaction and flags missing images. A visible Stop or held queue suppresses recovery. Paseo can report a Stop as an interruption without a held queue, so in rare cases the plugin may resend a stopped prompt.
-- **No durable state in the plugin:** Tool descriptions instruct the agent to save decisions and progress wherever its project keeps them before compacting or handing off.
+- **Resume delivery** is confirmed when the message appears in Paseo's transcript and has left its queue. Paseo stores pending resume notes in agent metadata. The plugin retries a failed send once with the same ID and warns you if delivery stalls or cannot be verified. It never forces a held queue to run. After a reload, recovery starts on the next agent event or stats subscription.
+- **Project state** belongs in the project. Before either action the agent should save decisions and progress where a fresh session can find them.
 
 ## Development
 

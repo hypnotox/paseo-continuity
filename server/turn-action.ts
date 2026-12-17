@@ -18,6 +18,7 @@ export type TurnActionAgent = Pick<
   "id" | "metadata" | "status" | "activeTurn" | "current" | "refresh" | "setMetadata" | "send"
 > & {
   readonly queue: Pick<PaseoAgentHandle["queue"], "list">;
+  readonly timeline: Pick<PaseoAgentHandle["timeline"], "refetch">;
 };
 
 type ActionOf<K extends TurnAction["kind"]> = Extract<TurnAction, { readonly kind: K }>;
@@ -65,14 +66,18 @@ export async function recordTurnAction(
   if (signal.aborted) return false;
   let confirmed = false;
   try {
-    await agent.setMetadata(pendingMetadata(action));
+    // A daemon outage can prevent the cleanup read too. Until the last write, settlement must ignore the request.
+    await agent.setMetadata(pendingMetadata({ ...action, unconfirmed: true }));
     await agent.refresh();
     const recorded = readPending(agent.metadata);
-    confirmed =
+    const matches =
       !signal.aborted &&
       recorded?.kind === action.kind &&
       recorded.turnId === action.turnId &&
       agent.activeTurn?.turnId === action.turnId;
+    if (!matches) return false;
+    await agent.setMetadata(pendingMetadata(action));
+    confirmed = !signal.aborted;
     return confirmed;
   } finally {
     if (!confirmed) await clearTurnAction(agent, action.kind, action.turnId);
@@ -110,9 +115,13 @@ async function claimTurnAction<K extends TurnAction["kind"]>(
   await agent.refresh();
   const pending = readPending(agent.metadata);
   if (pending?.kind !== kind) return { status: "none" };
+  if (pending.unconfirmed) {
+    await agent.setMetadata(pendingMetadata(null));
+    return { status: "none" };
+  }
   const action = pending as ActionOf<K>;
   if (action.turnId !== endedTurnId) {
-    if (await isLive(agent, action)) return { status: "none" };
+    if (isLive(agent, action)) return { status: "none" };
     await agent.setMetadata(pendingMetadata(null));
     return { status: "stale" };
   }

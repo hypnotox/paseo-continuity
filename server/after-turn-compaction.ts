@@ -1,17 +1,19 @@
 import { randomUUID } from "node:crypto";
 import type { AgentToolResult, PluginHookAgent, PluginTurnOutcome } from "@getpaseo/plugin/server";
 import {
-  canceledByCompaction,
   compactionCanceled,
   continueAfterCompaction,
   type TurnActionCancellation,
 } from "../shared/guidance.ts";
 import type { AgentWork, TurnEnd } from "./agent-work.ts";
-import type { PaseoAgentHandle, PaseoApi } from "./paseo-types.ts";
-import { OWN_MESSAGE_PREFIX } from "./pending.ts";
+import { queueContinuation, resumeText } from "./continuation.ts";
+import { type DeliveryAgent, findUserMessage } from "./delivery.ts";
+import type { PaseoApi } from "./paseo-types.ts";
+import { OWN_MESSAGE_PREFIX, type PendingAction, pendingMetadata, readPending } from "./pending.ts";
 import { type CompactInput, compactCommand, compactsAsAutonomousTurn } from "./providers.ts";
 import {
   beginTurnAction,
+  lookAfterTurn,
   quietOrCancellation,
   recordTurnAction,
   refusal,
@@ -21,9 +23,8 @@ import {
 } from "./turn-action.ts";
 
 /** The parts of Paseo's agent handle the after-turn compaction path uses. */
-export type AfterTurnCompactionAgent = TurnActionAgent & {
-  readonly timeline: Pick<PaseoAgentHandle["timeline"], "refetch">;
-};
+export type AfterTurnCompactionAgent = TurnActionAgent & DeliveryAgent;
+type Request = Extract<PendingAction, { kind: "compact-after-turn" }>;
 
 /** Paseo operations around the agent; `paseoCompactionContext` binds them, tests substitute them. */
 export interface AfterTurnCompactionContext {
@@ -33,32 +34,13 @@ export interface AfterTurnCompactionContext {
   pause(ms: number, signal?: AbortSignal): Promise<void>;
 }
 
-/** A user message that compaction canceled when it started. */
-interface CanceledPrompt {
-  readonly text: string;
-  readonly hadImages: boolean;
-}
-
 /** How long a Codex compaction turn may run before the continue message is sent anyway. */
 const COMPACTION_TIMEOUT_MS = 15 * 60_000;
-/** Timeline turns read for a canceled turn's message; the canceled turn is among the last. */
-const TIMELINE_TURNS = 10;
-
 /** Paseo runs Codex's out-of-band work, such as compaction, as turns with this ID prefix. */
 const isOutOfBandTurn = (turnId: string | null) => turnId?.startsWith("autonomous-") === true;
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-/** The message after compaction: the continue notice, then any user messages compaction canceled. */
-function continueMessage(afterCompactMessage: string, prompts: readonly CanceledPrompt[]): string {
-  const parts = [continueAfterCompaction(afterCompactMessage)];
-  if (prompts.length > 0) {
-    parts.push(canceledByCompaction(prompts.some((prompt) => prompt.hadImages)));
-    parts.push(...prompts.map((prompt) => prompt.text));
-  }
-  return parts.join("\n\n");
 }
 
 /**
@@ -76,6 +58,7 @@ function continueMessage(afterCompactMessage: string, prompts: readonly Canceled
  */
 export class AfterTurnCompactor {
   readonly #work: AgentWork;
+  readonly #finishing = new Set<string>();
   readonly #report: (error: unknown) => void;
 
   constructor(work: AgentWork, report: (error: unknown) => void) {
@@ -140,37 +123,55 @@ export class AfterTurnCompactor {
         return this.#notify(agent, { reason: "messages" });
       }
       finish = compactsAsAutonomousTurn(provider)
-        ? await this.#startAutonomous(
-            context,
-            action.turnId,
-            action.afterCompactMessage,
-            action.userMessageAt,
-          )
-        : await this.#startForeground(
-            context,
-            action.turnId,
-            action.instructions,
-            action.afterCompactMessage,
-            action.userMessageAt,
-          );
+        ? await this.#startAutonomous(context, action)
+        : await this.#startForeground(context, action);
+      if (finish) this.#finishing.add(agent.id);
     });
-    await finish?.();
+    if (finish) {
+      try {
+        await finish();
+      } finally {
+        this.#finishing.delete(agent.id);
+      }
+    }
   }
 
-  /** Sends `/compact` (with instructions when the provider honors them) and notifies on failure. */
-  async #sendCompact(
-    agent: TurnActionAgent,
-    provider: string,
-    instructions: string | null,
-  ): Promise<boolean> {
-    const command = compactCommand(provider, instructions);
+  /** Recovery must not race a live wait for the provider. */
+  isFinishing(agentId: string): boolean {
+    return this.#finishing.has(agentId);
+  }
+
+  /** Record the resume notes before sending a command that must never be replayed. */
+  async #sendCompact(context: AfterTurnCompactionContext, action: Request): Promise<boolean> {
+    const { agent, provider } = context;
+    const messageId = `${OWN_MESSAGE_PREFIX}compact-${randomUUID()}`;
     try {
-      await agent.send(command, {
+      await agent.setMetadata(
+        pendingMetadata({
+          kind: "compacting",
+          messageId,
+          afterCompactMessage: action.afterCompactMessage,
+          startedAt: Date.now(),
+        }),
+      );
+      // A prompt could have arrived while saving the operation.
+      if (
+        (await lookAfterTurn(agent, action.turnId, action.userMessageAt)) !== "quiet" ||
+        this.#work.stopped.aborted
+      ) {
+        await agent.setMetadata(pendingMetadata(null));
+        if (!this.#work.stopped.aborted) await this.#notify(agent, { reason: "messages" });
+        return false;
+      }
+      await agent.send(compactCommand(provider, action.instructions), {
         activeTurnBehavior: "interrupt",
-        messageId: `${OWN_MESSAGE_PREFIX}compact-${randomUUID()}`,
+        messageId,
       });
       return true;
     } catch (error) {
+      // A lost reply need not mean the command failed.
+      if (await findUserMessage(agent.timeline, messageId, Date.now())) return true;
+      await agent.setMetadata(pendingMetadata(null));
       await this.#notify(agent, { reason: "failed", error: describe(error) });
       return false;
     }
@@ -183,12 +184,10 @@ export class AfterTurnCompactor {
    */
   async #startAutonomous(
     context: AfterTurnCompactionContext,
-    endedTurnId: string,
-    afterCompactMessage: string,
-    userMessageAt: string | null,
+    action: Request,
   ): Promise<(() => Promise<void>) | undefined> {
-    const { agent, provider } = context;
-    const canceled: Promise<CanceledPrompt[] | undefined>[] = [];
+    const { agent } = context;
+    const canceled: Promise<string>[] = [];
     let compactionEnded: (end: TurnEnd) => void = () => {};
     const ended = new Promise<TurnEnd>((resolve) => {
       compactionEnded = resolve;
@@ -207,11 +206,20 @@ export class AfterTurnCompactor {
           canceledByUser = true;
           return;
         }
-        // Read at once: the canceled turn soon leaves the timeline's tail.
-        canceled.push(this.#promptsOf(agent, end.turnId));
+        canceled.push(
+          this.#recordInterruption(agent, end.turnId).catch((error) => {
+            this.#report(error);
+            return "failed";
+          }),
+        );
       }
     });
-    const notQuiet = await quietOrCancellation(agent, endedTurnId, userMessageAt, context.pause);
+    const notQuiet = await quietOrCancellation(
+      agent,
+      action.turnId,
+      action.userMessageAt,
+      context.pause,
+    );
     // A plugin that stopped meanwhile could not send the continue message after compaction.
     if (notQuiet !== undefined || this.#work.stopped.aborted) {
       unwatch();
@@ -219,7 +227,7 @@ export class AfterTurnCompactor {
       return undefined;
     }
     sent = true;
-    if (!(await this.#sendCompact(agent, provider, null))) {
+    if (!(await this.#sendCompact(context, action))) {
       unwatch();
       return undefined;
     }
@@ -234,13 +242,33 @@ export class AfterTurnCompactor {
         );
         const end = await Promise.race([ended, timeout.then(() => undefined)]);
         // A stop of the compaction turn is the user's; the agent stays put.
-        if (stopped.aborted || canceledByUser || end?.outcome.kind === "canceled") return;
+        if (stopped.aborted) return;
         recovering = true;
-        const recovered = await Promise.all(canceled);
-        if (!recovered.every((prompts) => prompts !== undefined)) return;
-        // A Stop can also be reported as "interrupted". Never reopen a held queue.
-        if ((await agent.queue.list()).held || stopped.aborted || canceledByUser) return;
-        await sendOwn(agent, continueMessage(afterCompactMessage, recovered.flat()), "continue");
+        const interruptions = await Promise.all(canceled);
+        await this.#work.run(agent.id, async () => {
+          if (stopped.aborted) return;
+          if (
+            canceledByUser ||
+            end?.outcome.kind === "canceled" ||
+            interruptions.includes("held")
+          ) {
+            await agent.setMetadata(pendingMetadata(null));
+            return;
+          }
+          if (interruptions.includes("failed"))
+            throw new Error("Could not save an interrupted prompt for recovery");
+          await agent.refresh();
+          const pending = readPending(agent.metadata);
+          if (pending?.kind !== "compacting") return;
+          const text = await resumeText(agent, pending).catch(() =>
+            canceledByUser ? undefined : resumeText(agent, pending),
+          );
+          if (stopped.aborted) return;
+          if (text !== undefined && !canceledByUser && !(await agent.queue.list()).held) {
+            await queueContinuation(agent, text, () => !stopped.aborted && !canceledByUser);
+          } else canceledByUser = true;
+          if (canceledByUser) await agent.setMetadata(pendingMetadata(null));
+        });
       } finally {
         done.abort();
         unwatch();
@@ -255,48 +283,42 @@ export class AfterTurnCompactor {
    */
   async #startForeground(
     context: AfterTurnCompactionContext,
-    endedTurnId: string,
-    instructions: string | null,
-    afterCompactMessage: string,
-    userMessageAt: string | null,
+    action: Request,
   ): Promise<(() => Promise<void>) | undefined> {
-    const { agent, provider } = context;
-    const notQuiet = await quietOrCancellation(agent, endedTurnId, userMessageAt, context.pause);
+    const { agent } = context;
+    const notQuiet = await quietOrCancellation(
+      agent,
+      action.turnId,
+      action.userMessageAt,
+      context.pause,
+    );
     if (notQuiet !== undefined || this.#work.stopped.aborted) {
       if (notQuiet !== undefined) await this.#notify(agent, notQuiet);
       return undefined;
     }
-    if (!(await this.#sendCompact(agent, provider, instructions))) return undefined;
+    if (!(await this.#sendCompact(context, action))) return undefined;
     return async () => {
       if (this.#work.stopped.aborted) return;
-      await sendOwn(agent, continueAfterCompaction(afterCompactMessage), "continue");
+      await queueContinuation(agent, continueAfterCompaction(action.afterCompactMessage));
     };
   }
 
-  /** Read interrupted user messages immediately. A hold can disappear on the next prompt. */
-  async #promptsOf(
-    agent: AfterTurnCompactionAgent,
-    turnId: string | null,
-  ): Promise<CanceledPrompt[] | undefined> {
-    try {
-      if ((await agent.queue.list()).held) return undefined;
-      if (turnId === null) return [];
-      const page = await agent.timeline.refetch({
-        direction: "tail",
-        limit: TIMELINE_TURNS,
-        wholeTurns: true,
-      });
-      return page.entries.flatMap(({ turnId: entryTurnId, item }) => {
-        if (entryTurnId !== turnId || item.type !== "user_message") return [];
-        if (item.messageId?.startsWith(OWN_MESSAGE_PREFIX)) return [];
-        return [{ text: item.text, hadImages: (item.images?.length ?? 0) > 0 }];
-      });
-    } catch (error) {
-      this.#report(
-        new Error(`could not read the message of canceled turn ${turnId}`, { cause: error }),
-      );
-      return undefined;
-    }
+  /** Capture the hold immediately, then keep the interrupted turn ID across restarts. */
+  async #recordInterruption(agent: AfterTurnCompactionAgent, turnId: string | null) {
+    if ((await agent.queue.list()).held) return "held";
+    if (turnId === null) return "recorded";
+    await this.#work.run(agent.id, async () => {
+      await agent.refresh();
+      const pending = readPending(agent.metadata);
+      if (pending?.kind !== "compacting") return;
+      const interrupted = pending.interrupted ?? [];
+      if (!interrupted.includes(turnId)) {
+        await agent.setMetadata(
+          pendingMetadata({ ...pending, interrupted: [...interrupted, turnId] }),
+        );
+      }
+    });
+    return "recorded";
   }
 
   #notify(agent: TurnActionAgent, cancellation: TurnActionCancellation): Promise<void> {

@@ -8,6 +8,8 @@ import { z } from "zod";
 import { compactToolDescription, continueAfterCompaction } from "../shared/guidance.ts";
 import { type AfterTurnCompactor, paseoCompactionContext } from "./after-turn-compaction.ts";
 import type { AgentWork } from "./agent-work.ts";
+import { queueContinuation } from "./continuation.ts";
+import { type DeliveryAgent, findUserMessage } from "./delivery.ts";
 import type { PaseoAgentHandle } from "./paseo-types.ts";
 import { OWN_MESSAGE_PREFIX, pendingConflict, pendingMetadata, readPending } from "./pending.ts";
 import {
@@ -16,19 +18,13 @@ import {
   compactsOutOfBand,
   dropsCompactionInstructions,
 } from "./providers.ts";
-import { refusal, sendOwn } from "./turn-action.ts";
+import { refusal } from "./turn-action.ts";
 
 /** The parts of Paseo's agent handle that compaction uses; tests substitute it. */
-export type CompactionAgent = Pick<
-  PaseoAgentHandle,
-  "metadata" | "activeTurn" | "refresh" | "setMetadata" | "send"
-> & {
-  readonly queue: Pick<PaseoAgentHandle["queue"], "list" | "withdraw">;
-  readonly timeline: Pick<PaseoAgentHandle["timeline"], "refetch">;
-};
-
-/** Timeline turns read to find the compaction turn; it is among the last when it ends. */
-const TIMELINE_TURNS = 10;
+export type CompactionAgent = DeliveryAgent &
+  Pick<PaseoAgentHandle, "id" | "metadata" | "refresh" | "setMetadata"> & {
+    readonly queue: Pick<PaseoAgentHandle["queue"], "withdraw">;
+  };
 
 /**
  * Queue the native command as its own turn. When it ends, `settleCompaction`
@@ -43,47 +39,37 @@ export async function requestCompaction(
   await agent.refresh();
   const conflict = await pendingConflict(agent);
   if (conflict !== undefined) return refusal(conflict);
+  const stopped = () => refusal("The turn was stopped, so compaction was not queued.");
+  if (signal.aborted) return stopped();
   const messageId = `${OWN_MESSAGE_PREFIX}compact-${randomUUID()}`;
   const { afterCompactMessage, instructions } = input;
-  // Record first, so a turn canceled while the message is being queued can withdraw it.
-  await agent.setMetadata(pendingMetadata({ kind: "compact", messageId, afterCompactMessage }));
-  await agent.send(compactCommand(provider, instructions), {
-    activeTurnBehavior: "queue",
-    messageId,
-  });
-  // A stop during the send may have settled the turn before the message was queued.
-  await agent.refresh();
-  const recorded = readPending(agent.metadata);
-  if (signal.aborted || recorded?.kind !== "compact" || recorded.messageId !== messageId) {
-    await agent.queue.withdraw(messageId);
-    return refusal("The turn was stopped, so compaction was not queued.");
+  let confirmed = false;
+  try {
+    await agent.setMetadata(
+      pendingMetadata({ kind: "compact", messageId, afterCompactMessage, startedAt: Date.now() }),
+    );
+    if (signal.aborted) return stopped();
+    await agent.send(compactCommand(provider, instructions), {
+      activeTurnBehavior: "queue",
+      messageId,
+    });
+    await agent.refresh();
+    const recorded = readPending(agent.metadata);
+    confirmed = !signal.aborted && recorded?.kind === "compact" && recorded.messageId === messageId;
+    if (!confirmed) return stopped();
+    return { text: "Compaction is queued and starts when this turn ends. End your turn now." };
+  } finally {
+    if (!confirmed) {
+      const result = await agent.queue.withdraw(messageId);
+      // A dispatch in progress can no longer be withdrawn. Keep its notes until its turn ends.
+      if (result.withdrawn || result.reason === "not_found") {
+        await agent.refresh();
+        const recorded = readPending(agent.metadata);
+        if (recorded?.kind === "compact" && recorded.messageId === messageId)
+          await agent.setMetadata(pendingMetadata(null));
+      }
+    }
   }
-  return { text: "Compaction is queued and starts when this turn ends. End your turn now." };
-}
-
-/** Locate the command by ID, even when Paseo started a later turn before this hook. */
-async function compactionTurn(
-  agent: CompactionAgent,
-  messageId: string,
-  endedTurnId: string | null,
-): Promise<"pending" | "missed" | "ended"> {
-  const { entries } = await agent.timeline.refetch({
-    direction: "tail",
-    limit: TIMELINE_TURNS,
-    wholeTurns: true,
-  });
-  const start = entries.findIndex(
-    ({ item }) =>
-      item.type === "user_message" &&
-      (item.messageId === messageId || item.clientMessageId === messageId),
-  );
-  const turnId = entries[start]?.turnId;
-  if (turnId === undefined) return agent.activeTurn?.turnId !== undefined ? "pending" : "missed";
-  if (turnId === endedTurnId) return "ended";
-  const endedAt =
-    endedTurnId === null ? -1 : entries.findIndex((entry) => entry.turnId === endedTurnId);
-  if (endedAt !== -1) return endedAt < start ? "pending" : "missed";
-  return agent.activeTurn?.turnId === turnId ? "pending" : "missed";
 }
 
 /**
@@ -102,6 +88,12 @@ export async function settleCompaction(
   await agent.refresh();
   const pending = readPending(agent.metadata);
   if (pending?.kind !== "compact") return;
+  if (outcome.kind === "canceled" && outcome.reason !== "interrupted") {
+    // Honor an explicit Stop without depending on queue or timeline reads.
+    await agent.setMetadata(pendingMetadata(null));
+    await agent.queue.withdraw(pending.messageId);
+    return;
+  }
   const { held, items } = await agent.queue.list();
   if (items.some((item) => item.id === pending.messageId)) {
     if (outcome.kind !== "canceled" || !held) return;
@@ -109,11 +101,13 @@ export async function settleCompaction(
     await agent.setMetadata(pendingMetadata(null));
     return;
   }
-  const turn = await compactionTurn(agent, pending.messageId, turnId);
-  if (turn === "pending") return;
-  await agent.setMetadata(pendingMetadata(null));
-  if (turn === "missed" || outcome.kind === "canceled") return;
-  await sendOwn(agent, continueAfterCompaction(pending.afterCompactMessage), "continue");
+  const command = await findUserMessage(agent.timeline, pending.messageId, pending.startedAt);
+  if (!turnId || command?.turnId !== turnId) return;
+  if (outcome.kind === "canceled") {
+    await agent.setMetadata(pendingMetadata(null));
+    return;
+  }
+  await queueContinuation(agent, continueAfterCompaction(pending.afterCompactMessage));
 }
 
 /** `compact_session`: queued on most providers, after the turn on Codex and omp. */
