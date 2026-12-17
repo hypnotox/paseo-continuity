@@ -1,5 +1,6 @@
 import { defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
+import { MAX_HISTORY_TIME } from "./history.ts";
 import { PRESSURE_LEVELS } from "./pressure.ts";
 
 const counts = z.object({
@@ -24,7 +25,7 @@ export const sessionStatsSubscription = defineSubscription({
   }),
 });
 
-const time = z.number().int().nonnegative().max(8_640_000_000_000_000);
+const time = z.number().int().nonnegative().max(MAX_HISTORY_TIME);
 const reading = z.tuple([
   time,
   z.number().nonnegative(),

@@ -41,7 +41,7 @@ async function readRows(file: string, offset: number) {
 export function followHistory(
   source: HistorySource,
   push: (batch: HistoryBatch) => Promise<void>,
-  report: (error: unknown) => void,
+  onFailure: (error: unknown) => void,
 ): () => void {
   const dir = path.join(homedir(), ...HISTORY_DIRECTORY);
   let watcher: FSWatcher | undefined;
@@ -54,6 +54,16 @@ export function followHistory(
   let published: { done: boolean; partial: boolean } | undefined;
   let rows: HistoryRow[] = [];
 
+  const close = () => {
+    closed = true;
+    watcher?.close();
+  };
+  const fail = (error: unknown) => {
+    if (closed) return;
+    close();
+    onFailure(error);
+  };
+
   const flush = async (done: boolean) => {
     // A create and a write can both wake the watcher for the same append.
     if (closed || (published?.done && published.partial === partial && !rows.length)) return;
@@ -65,7 +75,6 @@ export function followHistory(
   const read = async (name: string, until?: number) => {
     const result = await readRows(path.join(dir, name), until === undefined ? offset : 0).catch(
       (error: NodeJS.ErrnoException) => {
-        if (error.code !== "ENOENT") report(error);
         if (error.code !== "ENOENT" || until !== undefined) partial = true;
       },
     );
@@ -86,19 +95,14 @@ export function followHistory(
     try {
       if (reset) {
         if (source.current) {
-          try {
-            await mkdir(dir, { recursive: true });
-            if (closed) return;
-            watcher = watch(dir, (_event, name) => {
-              if (name !== null && name !== source.current) return;
-              dirty = true;
-              drain().catch(report);
-            });
-            watcher.on("error", report);
-          } catch (error) {
-            partial = true;
-            report(error);
-          }
+          await mkdir(dir, { recursive: true });
+          if (closed) return;
+          watcher = watch(dir, (_event, name) => {
+            if (name !== null && name !== source.current) return;
+            dirty = true;
+            drain().catch(fail);
+          });
+          watcher.on("error", fail);
         }
         for (const { fileName, until } of source.previous) {
           if (closed) return;
@@ -117,9 +121,6 @@ export function followHistory(
       running = false;
     }
   };
-  drain().catch(report);
-  return () => {
-    closed = true;
-    watcher?.close();
-  };
+  drain().catch(fail);
+  return close;
 }

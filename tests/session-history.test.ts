@@ -1,3 +1,4 @@
+import { watch } from "node:fs";
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -5,6 +6,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { followHistory } from "../server/session-history.ts";
 import { HISTORY_DIRECTORY, type HistorySource } from "../shared/history.ts";
 import type { HistoryBatch } from "../shared/stats-contract.ts";
+
+vi.mock("node:fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
+  return { ...fs, watch: vi.fn(fs.watch) };
+});
 
 const directory = path.join(homedir(), ...HISTORY_DIRECTORY);
 let close = () => {};
@@ -87,6 +93,27 @@ describe("session history", () => {
     expect(batches.filter((x) => x.reset)).toHaveLength(1);
     expect(batches.filter((x) => x.done)).toHaveLength(1);
     expect(rows()).toEqual(expected);
+  });
+
+  it.each(["send", "watch"])("closes its watcher when a %s fails", async (mode) => {
+    const error = new Error("offline");
+    const fail = vi.fn();
+    const stopped = vi.fn();
+    const watcher = vi.mocked(watch);
+    watcher.mockClear();
+    close = followHistory(
+      { previous: [], current: "broken.jsonl" },
+      async () => {
+        const active = watcher.mock.results.at(-1)?.value;
+        active.on("close", stopped);
+        if (mode === "send") throw error;
+        active.emit("error", error);
+      },
+      fail,
+    );
+    await vi.waitFor(() => expect(fail).toHaveBeenCalledExactlyOnceWith(error));
+    await vi.waitFor(() => expect(stopped).toHaveBeenCalledTimes(1));
+    expect(watcher).toHaveBeenCalledTimes(1);
   });
 
   it("returns an empty view before the first measurement", async () => {

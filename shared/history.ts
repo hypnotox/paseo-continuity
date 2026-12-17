@@ -20,6 +20,7 @@ export interface HistorySource {
   readonly current: string | null;
 }
 
+export const MAX_HISTORY_TIME = 8_640_000_000_000_000;
 export const HISTORY_DIRECTORY = [".cache", "paseo-continuity", "history"] as const;
 
 /** History and counts have the same validated agent or OpenCode session key. */

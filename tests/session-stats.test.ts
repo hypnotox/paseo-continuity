@@ -467,7 +467,10 @@ describe("SessionStatsTracker", () => {
   it("drops unsafe source names without losing valid counts", () => {
     const saved = {
       ...statsMetadata(freshStats("a")),
-      history: [{ fileName: "../private.jsonl", until: 100 }],
+      history: [
+        { fileName: "../private.jsonl", until: 100 },
+        { fileName: "known.jsonl", until: Number.MAX_SAFE_INTEGER },
+      ],
     };
     expect(statsOf("a", undefined, saved)).toEqual(freshStats("a"));
   });

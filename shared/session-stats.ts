@@ -1,5 +1,5 @@
 import { type ActivityCounts, countAfter, type Tally } from "./activity.ts";
-import type { HistorySegment } from "./history.ts";
+import { type HistorySegment, MAX_HISTORY_TIME } from "./history.ts";
 
 /** Model steps, compactions, and handoffs over some stretch of a session. */
 export interface Counts {
@@ -199,7 +199,7 @@ function parseHistory(value: unknown): HistorySegment[] {
   if (!Array.isArray(value)) return [];
   const segments: HistorySegment[] = [];
   for (const entry of value) {
-    if (!isObject(entry) || !isCount(entry.until)) continue;
+    if (!isObject(entry) || !isCount(entry.until) || entry.until > MAX_HISTORY_TIME) continue;
     const { fileName, until } = entry;
     if (
       fileName !== null &&

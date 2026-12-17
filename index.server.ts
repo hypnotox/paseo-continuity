@@ -102,22 +102,28 @@ export default function contribute(server: PluginServerContext) {
   server.handle(sessionHistorySubscription, ({ agentId }, { paseo, push, signal }) => {
     if (signal.aborted) return;
     begin(paseo);
-    let current: HistorySource | undefined;
-    let close: (() => void) | undefined;
-    const release = stats.subscribe(agentId, (_view, source) => {
-      if (current === source) return;
-      close?.();
-      current = source;
-      close = followHistory(source, push, report);
-    });
-    signal.addEventListener(
-      "abort",
-      () => {
-        release();
+    return new Promise<void>((resolve, reject) => {
+      let current: HistorySource | undefined;
+      let close: (() => void) | undefined;
+      const release = stats.subscribe(agentId, (_view, source) => {
+        if (current === source) return;
         close?.();
-      },
-      { once: true },
-    );
+        current = source;
+        close = followHistory(source, push, (error) => {
+          release();
+          reject(error);
+        });
+      });
+      signal.addEventListener(
+        "abort",
+        () => {
+          release();
+          close?.();
+          resolve();
+        },
+        { once: true },
+      );
+    });
   });
 
   server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
