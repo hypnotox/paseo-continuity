@@ -157,6 +157,14 @@ describe("readOpenCodeMessages", () => {
   });
 });
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 interface FakeHost extends OpenCodeHost {
   readonly entries: Map<string, string>;
   messages: unknown[];
@@ -243,6 +251,53 @@ describe("OpenCodeSensing", () => {
     expect(await subject.beforeModelCall(call())).toBeUndefined();
     host.messages.push(step(40, 6_500));
     expect(await subject.beforeModelCall(call())).toContain("pressure=high");
+  });
+
+  it("discards a late lookup instead of restoring pressure after compaction", async () => {
+    const host = fakeHost();
+    const subject = sensing(host);
+    host.messages = [step(10, 7_000)];
+    await subject.beforeModelCall(call());
+    const catalog = await host.model.list();
+    const delayed = deferred<typeof catalog>();
+    const started = deferred<void>();
+    vi.spyOn(host.model, "list").mockImplementationOnce(() => {
+      started.resolve();
+      return delayed.promise;
+    });
+    host.messages = [step(20, 9_500)];
+    const pending = subject.beforeModelCall(call());
+    await started.promise;
+    host.messages = [{ type: "compaction", status: "completed", time: { created: 30 } }];
+    expect(await subject.beforeModelCall(call())).toBe(pressureResetNotice());
+    delayed.resolve(catalog);
+    expect(await pending).toBeUndefined();
+    expect(host.entries.get(ENTRY_KEY)).toBe(pressureResetNotice());
+    expect(await host.storage.get("pressure/ses_1")).toEqual({ level: "low", compactedAt: 30 });
+  });
+
+  it("orders a reset after an instruction write already in flight", async () => {
+    const host = fakeHost();
+    const subject = sensing(host);
+    const put = host.session.instructions.entry.put;
+    const writing = deferred<void>();
+    const resume = deferred<void>();
+    vi.spyOn(host.session.instructions.entry, "put").mockImplementationOnce(async (input) => {
+      writing.resolve();
+      await resume.promise;
+      return put(input);
+    });
+    host.messages = [step(20, 9_500)];
+    const pending = subject.beforeModelCall(call());
+    await writing.promise;
+    host.messages = [{ type: "compaction", status: "completed", time: { created: 30 } }];
+    const reset = subject.beforeModelCall(call());
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    resume.resolve();
+    await pending;
+    expect(await reset).toBe(pressureResetNotice());
+    expect(host.entries.get(ENTRY_KEY)).toBe(pressureResetNotice());
+    expect(await host.storage.get("pressure/ses_1")).toEqual({ level: "low", compactedAt: 30 });
   });
 
   it("ignores the kept messages that a compaction carries over", async () => {
@@ -370,6 +425,47 @@ describe("the bundled OpenCode plugin", () => {
       { role: "system", content: [{ type: "text", text: host.entries.get(ENTRY_KEY) }] },
     ]);
     expect(JSON.stringify(event.messages)).toContain("pressure=high");
+  });
+
+  it("expires a slow lookup before it can commit a pressure change", async () => {
+    const bundle = new URL("../dist/opencode-plugin.mjs", import.meta.url).href;
+    const { default: plugin }: { default: BundledPlugin } = await import(bundle);
+    const host = fakeHost();
+    host.messages = [step(10, 9_500)];
+    const pending = deferred<readonly unknown[]>();
+    const started = deferred<void>();
+    let hook!: (event: object) => Promise<void>;
+    await plugin.setup({
+      ...host,
+      location: { directory: scratch },
+      session: {
+        ...host.session,
+        context: () => {
+          started.resolve();
+          return pending.promise;
+        },
+        hook: async (_name: string, callback: typeof hook) => {
+          hook = callback;
+        },
+      },
+    });
+    const event = { ...call(), messages: [] };
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const done = hook(event);
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(5000);
+      await done;
+      expect(errors).toHaveBeenCalledWith(expect.stringContaining("timed out"));
+      pending.resolve([{ type: "compaction", status: "completed", time: { created: 30 } }]);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(await host.storage.get("pressure/ses_1")).toBeUndefined();
+      expect(event.messages).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      errors.mockRestore();
+    }
   });
 
   it("leaves the request unchanged and logs when sensing fails", async () => {

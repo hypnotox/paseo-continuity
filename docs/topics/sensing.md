@@ -44,7 +44,7 @@ Each hook reads the last 1 MB of the harness transcript and delegates to `runSen
 - **Readings:** `ctx.session.context()` supplies stored messages. Usage comes from the last assistant message (counting cached input separately from `input`), skipping the summary call's own tokens on a completed `compaction` message (which gives compaction time). Unlike OpenCode's own counter, failed or cross-provider assistant messages are not skipped. Subagent sessions (`parentID`) are ignored.
 - **Tool detection:** Targets `tools` when the request's tool list includes `paseo_compact_session` (the name Paseo's bridge gives `compact_session`).
 - **Injection and reset:** On level change, writes session instruction entry `paseo-continuity-pressure` AND appends a system message to the current request (OpenCode otherwise applies instruction entries one step later). Because OpenCode's compaction preserves recent messages (~15K tokens by default) verbatim, clearing an announced level writes `pressureResetNotice` to both the entry and the request to supersede any surviving line.
-- **State and fault isolation:** Persists level and compaction time in `ctx.storage` under `pressure/<session ID>` (survives restarts; never cleaned up). Errors log to server stderr and leave the request untouched; passes timing out after 5 s let the call proceed.
+- **State and fault isolation** — Persists level and compaction time in `ctx.storage` under `pressure/<session ID>` across restarts. Errors log to server stderr and leave the request untouched. After 5 s the request proceeds. A timed-out or superseded read cannot publish a pressure change. Once an instruction write starts, the next pass for that session waits for the matching state write before reading the baseline.
 
 ## omp extension
 

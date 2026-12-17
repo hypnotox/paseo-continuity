@@ -78,20 +78,40 @@ export class OpenCodeSensing {
   private readonly options: SensingOptions;
   /** Sessions already checked for a parent, and whether they have one. */
   private readonly subagents = new Map<string, boolean>();
+  /** Slow reads can be superseded, but a started instruction and state write must finish together. */
+  private readonly latest = new Map<string, symbol>();
+  private readonly writes = new Map<string, Promise<void>>();
 
   constructor(options: SensingOptions) {
     this.options = options;
   }
 
   /** The line to add to this model call, when the level changed or a compaction reset it. */
-  async beforeModelCall(event: ContextHookEvent): Promise<string | undefined> {
+  async beforeModelCall(
+    event: ContextHookEvent,
+    signal?: AbortSignal,
+  ): Promise<string | undefined> {
+    const { sessionID } = event;
+    const pass = Symbol();
+    this.latest.set(sessionID, pass);
+    const current = () => !signal?.aborted && this.latest.get(sessionID) === pass;
+    try {
+      return await this.measure(event, current);
+    } finally {
+      if (this.latest.get(sessionID) === pass) this.latest.delete(sessionID);
+    }
+  }
+
+  private async measure(
+    event: ContextHookEvent,
+    current: () => boolean,
+  ): Promise<string | undefined> {
     const { sessionID } = event;
     if (await this.isSubagent(sessionID)) return undefined;
     const { host } = this.options;
     const messages = await host.session.context({ sessionID });
     const transcript = readOpenCodeMessages(messages);
     const key = stateKey(sessionID);
-    const before = parsePressureState(await host.storage.get(key));
     // The continuity tool marks a Paseo session, the only kind whose activity anyone reads.
     const underPaseo = CONTINUITY_TOOL in event.tools;
     if (underPaseo) {
@@ -100,21 +120,47 @@ export class OpenCodeSensing {
       await this.options.record({ kind: "opencode", sessionId: sessionID }, observed);
     }
     const audience: AdviceAudience = underPaseo ? "tools" : "user";
+    if (!current()) return undefined;
+    const limitTokens =
+      transcript.usage === undefined ? undefined : await this.limitFor(event.model);
+    await this.writes.get(sessionID);
+    if (!current()) return undefined;
+    const before = parsePressureState(await host.storage.get(key));
+    if (!current()) return undefined;
     const result = sense({
       state: before,
       transcript,
       status: undefined,
       audience,
-      limitTokens: transcript.usage === undefined ? undefined : await this.limitFor(event.model),
+      limitTokens,
       thresholds: this.options.thresholds,
     });
     const line = result.notice ?? (result.cleared ? pressureResetNotice() : undefined);
+    if (!changed(before, result.state)) return line;
+    const writing = this.publish(sessionID, line, result.state);
+    this.writes.set(
+      sessionID,
+      writing.catch(() => {}),
+    );
+    try {
+      await writing;
+      return current() ? line : undefined;
+    } finally {
+      this.writes.delete(sessionID);
+    }
+  }
+
+  private async publish(
+    sessionID: string,
+    line: string | undefined,
+    state: PressureState,
+  ): Promise<void> {
+    const { host } = this.options;
     // Put first: a failed put then repeats the line on the next call instead of losing it.
     if (line !== undefined) {
       await host.session.instructions.entry.put({ sessionID, key: ENTRY_KEY, value: line });
     }
-    if (changed(before, result.state)) await host.storage.set(key, result.state);
-    return line;
+    await host.storage.set(stateKey(sessionID), state);
   }
 
   /** A subagent's session: the pressure and the tools belong to the main session. */

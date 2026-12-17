@@ -448,38 +448,72 @@ var OpenCodeSensing = class {
   options;
   /** Sessions already checked for a parent, and whether they have one. */
   subagents = /* @__PURE__ */ new Map();
+  /** Slow reads can be superseded, but a started instruction and state write must finish together. */
+  latest = /* @__PURE__ */ new Map();
+  writes = /* @__PURE__ */ new Map();
   constructor(options) {
     this.options = options;
   }
   /** The line to add to this model call, when the level changed or a compaction reset it. */
-  async beforeModelCall(event) {
+  async beforeModelCall(event, signal) {
+    const { sessionID } = event;
+    const pass = /* @__PURE__ */ Symbol();
+    this.latest.set(sessionID, pass);
+    const current = () => !signal?.aborted && this.latest.get(sessionID) === pass;
+    try {
+      return await this.measure(event, current);
+    } finally {
+      if (this.latest.get(sessionID) === pass) this.latest.delete(sessionID);
+    }
+  }
+  async measure(event, current) {
     const { sessionID } = event;
     if (await this.isSubagent(sessionID)) return void 0;
     const { host } = this.options;
     const messages = await host.session.context({ sessionID });
     const transcript = readOpenCodeMessages(messages);
     const key = stateKey(sessionID);
-    const before = parsePressureState(await host.storage.get(key));
     const underPaseo = CONTINUITY_TOOL in event.tools;
     if (underPaseo) {
       const observed = { steps: [Date.now()], compactions: readOpenCodeCompactions(messages) };
       await this.options.record({ kind: "opencode", sessionId: sessionID }, observed);
     }
     const audience = underPaseo ? "tools" : "user";
+    if (!current()) return void 0;
+    const limitTokens = transcript.usage === void 0 ? void 0 : await this.limitFor(event.model);
+    await this.writes.get(sessionID);
+    if (!current()) return void 0;
+    const before = parsePressureState(await host.storage.get(key));
+    if (!current()) return void 0;
     const result = sense({
       state: before,
       transcript,
       status: void 0,
       audience,
-      limitTokens: transcript.usage === void 0 ? void 0 : await this.limitFor(event.model),
+      limitTokens,
       thresholds: this.options.thresholds
     });
     const line = result.notice ?? (result.cleared ? pressureResetNotice() : void 0);
+    if (!changed(before, result.state)) return line;
+    const writing = this.publish(sessionID, line, result.state);
+    this.writes.set(
+      sessionID,
+      writing.catch(() => {
+      })
+    );
+    try {
+      await writing;
+      return current() ? line : void 0;
+    } finally {
+      this.writes.delete(sessionID);
+    }
+  }
+  async publish(sessionID, line, state) {
+    const { host } = this.options;
     if (line !== void 0) {
       await host.session.instructions.entry.put({ sessionID, key: ENTRY_KEY, value: line });
     }
-    if (changed(before, result.state)) await host.storage.set(key, result.state);
-    return line;
+    await host.storage.set(stateKey(sessionID), state);
   }
   /** A subagent's session: the pressure and the tools belong to the main session. */
   async isSubagent(sessionID) {
@@ -511,15 +545,17 @@ function changed(before, after) {
 var SENSING_TIMEOUT_MS = 5e3;
 var warn = (message) => console.error(message);
 async function withinTimeLimit(work) {
+  const controller = new AbortController();
   let timer;
   const timeout = new Promise((resolve) => {
     timer = setTimeout(() => {
+      controller.abort();
       warn("paseo-continuity: sensing timed out");
       resolve(void 0);
     }, SENSING_TIMEOUT_MS);
   });
   try {
-    return await Promise.race([work, timeout]);
+    return await Promise.race([work(controller.signal), timeout]);
   } finally {
     clearTimeout(timer);
   }
@@ -535,7 +571,7 @@ var plugin_default = {
     });
     await ctx.session.hook("context", async (event) => {
       try {
-        const line = await withinTimeLimit(sensing.beforeModelCall(event));
+        const line = await withinTimeLimit((signal) => sensing.beforeModelCall(event, signal));
         if (line !== void 0) {
           event.messages.push({ role: "system", content: [{ type: "text", text: line }] });
         }

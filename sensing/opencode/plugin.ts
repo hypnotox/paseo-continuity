@@ -28,16 +28,20 @@ const SENSING_TIMEOUT_MS = 5_000;
 const warn = (message: string) => console.error(message);
 
 /** The sensing result, or undefined once the time limit passes. */
-async function withinTimeLimit<T>(work: Promise<T>): Promise<T | undefined> {
+async function withinTimeLimit<T>(
+  work: (signal: AbortSignal) => Promise<T>,
+): Promise<T | undefined> {
+  const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<undefined>((resolve) => {
     timer = setTimeout(() => {
+      controller.abort();
       warn("paseo-continuity: sensing timed out");
       resolve(undefined);
     }, SENSING_TIMEOUT_MS);
   });
   try {
-    return await Promise.race([work, timeout]);
+    return await Promise.race([work(controller.signal), timeout]);
   } finally {
     clearTimeout(timer);
   }
@@ -54,7 +58,7 @@ export default {
     });
     await ctx.session.hook("context", async (event) => {
       try {
-        const line = await withinTimeLimit(sensing.beforeModelCall(event));
+        const line = await withinTimeLimit((signal) => sensing.beforeModelCall(event, signal));
         // Request-only: the instruction entry carries the line in history from the next call on.
         if (line !== undefined) {
           event.messages.push({ role: "system", content: [{ type: "text", text: line }] });
