@@ -47,14 +47,14 @@ describe("sense", () => {
 
   it("prefers the newer of the transcript's and the status's readings", () => {
     expect(sense(input({ status })).notice).toBeUndefined();
-    const raised = sense(input({ status: withUsage({ usedTokens: 330_000 }) }));
-    // 330,000 of 367,000 is critical; the older transcript figure alone would be high.
+    const raised = sense(input({ status: withUsage({ usedTokens: 331_000 }) }));
+    // 331,000 of 367,000 is critical; the older transcript figure alone would be high.
     expect(raised.state.level).toBe("critical");
   });
 
   it("adds action advice when pressure rises from high to critical", () => {
     const state = sense(input()).state;
-    const critical = { state, status: withUsage({ usedTokens: 330_000 }) };
+    const critical = { state, status: withUsage({ usedTokens: 331_000 }) };
     expect(sense(input(critical)).notice).toContain("/compact");
     expect(sense(input({ ...critical, audience: "tools" })).notice).toContain("compact_session");
   });

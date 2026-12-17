@@ -11,6 +11,8 @@ interface LevelThreshold {
   readonly fraction: number;
   readonly tokens: number;
   readonly reserveTokens?: number;
+  /** Cap a fixed reserve on small windows. Omitted for fixed-size overrides. */
+  readonly reserveFraction?: number;
 }
 
 export type Thresholds = Readonly<Record<Exclude<PressureLevel, "low">, LevelThreshold>>;
@@ -24,7 +26,7 @@ export type Thresholds = Readonly<Record<Exclude<PressureLevel, "low">, LevelThr
 export const DEFAULT_THRESHOLDS: Thresholds = {
   medium: { fraction: 0.6, tokens: 250_000 },
   high: { fraction: 0.7, tokens: 400_000 },
-  critical: { fraction: 0.85, tokens: 500_000, reserveTokens: 32_000 },
+  critical: { fraction: 0.9, tokens: 500_000, reserveTokens: 32_000, reserveFraction: 0.2 },
 };
 
 /**
@@ -52,14 +54,13 @@ export function pressureLevel(
     const threshold = thresholds[level];
     if (usage.usedTokens >= threshold.tokens) return level;
     if (fraction !== undefined && fraction >= threshold.fraction) return level;
-    const { reserveTokens } = threshold;
-    if (
-      reserveTokens !== undefined &&
-      usage.limitTokens !== undefined &&
-      usage.limitTokens - usage.usedTokens <= reserveTokens
-    ) {
-      return level;
-    }
+    const { reserveTokens, reserveFraction } = threshold;
+    if (reserveTokens === undefined || usage.limitTokens === undefined) continue;
+    const reserve =
+      reserveFraction === undefined
+        ? reserveTokens
+        : Math.min(reserveTokens, usage.limitTokens * reserveFraction);
+    if (usage.limitTokens - usage.usedTokens <= reserve) return level;
   }
   return "low";
 }
@@ -72,18 +73,22 @@ function parseThreshold(value: unknown, level: string): LevelThreshold {
   if (typeof value !== "object" || value === null) {
     throw new Error(`threshold "${level}" must be an object with fraction and tokens`);
   }
-  const { fraction, tokens, reserveTokens } = value as Record<string, unknown>;
-  if (typeof fraction !== "number" || !(fraction > 0)) {
+  const { fraction, tokens, reserveTokens, reserveFraction } = value as Record<string, unknown>;
+  if (typeof fraction !== "number" || !Number.isFinite(fraction) || fraction <= 0) {
     throw new Error(`threshold "${level}" needs a positive fraction`);
   }
   if (!isPositiveInteger(tokens)) {
     throw new Error(`threshold "${level}" needs a positive whole number of tokens`);
   }
-  if (reserveTokens === undefined) return { fraction, tokens };
+  if (reserveTokens === undefined && reserveFraction === undefined) return { fraction, tokens };
   if (!isPositiveInteger(reserveTokens)) {
     throw new Error(`threshold "${level}" needs a positive whole number of reserve tokens`);
   }
-  return { fraction, tokens, reserveTokens };
+  if (reserveFraction === undefined) return { fraction, tokens, reserveTokens };
+  if (typeof reserveFraction !== "number" || !(reserveFraction > 0 && reserveFraction <= 1)) {
+    throw new Error(`threshold "${level}" needs reserveFraction in (0, 1]`);
+  }
+  return { fraction, tokens, reserveTokens, reserveFraction };
 }
 
 /**
@@ -97,9 +102,16 @@ export function parseThresholds(text: string): Thresholds {
     throw new Error("thresholds must be a JSON object");
   }
   const record = value as Record<string, unknown>;
-  return {
+  const thresholds = {
     medium: parseThreshold(record.medium, "medium"),
     high: parseThreshold(record.high, "high"),
     critical: parseThreshold(record.critical, "critical"),
   };
+  const { medium, high, critical } = thresholds;
+  for (const field of ["fraction", "tokens"] as const) {
+    if (medium[field] > high[field] || high[field] > critical[field]) {
+      throw new Error(`threshold ${field} must not decrease from medium to high to critical`);
+    }
+  }
+  return thresholds;
 }

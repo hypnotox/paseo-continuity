@@ -150,7 +150,7 @@ Sensing inserts a single `<inserted-context source="paseo-continuity/pressure">`
 |---|---|---|---|---|
 | `medium` | 60% | 250k | — | Continue normally. Preserve important information known only in this session. |
 | `high` | 70% | 400k | — | Continue working and save important state. High pressure alone is no reason to compact or hand off. |
-| `critical` | 85% | 500k | ≤ 32k left | Reduce context at the next safe checkpoint. |
+| `critical` | 90% | 500k | ≤ 32k left, capped at 20% of the limit | Reduce context at the next safe checkpoint. |
 
 The **context limit** is where the harness would auto-compact on its own, or the context window if smaller—so warnings arrive while the agent can still choose its checkpoint. Absolute token limits keep quality and per-call cost bounded on 1M-token windows; `critical`'s reserve leaves room for a handoff briefing on small windows.
 
@@ -186,7 +186,9 @@ Each handoff successor is created with metadata `"paseo-continuity.predecessor"`
 
 Override the default thresholds with the `PASEO_CONTINUITY_THRESHOLDS` environment variable. Set it in the harness's environment (for OpenCode, the environment its server starts in—under Paseo, that is the Paseo daemon's environment).
 
-All three levels (`medium`, `high`, `critical`) are required; `reserveTokens` is optional. For example:
+All three levels (`medium`, `high`, `critical`) are required. Fractions and token counts must each stay the same or increase as urgency rises. An optional `reserveTokens` sets a fixed reserve. Add `reserveFraction` to cap it at a share of the effective limit. For example, the default 32k reserve shrinks to 6.4k at a 32k limit, leaving 80% for work.
+
+This override uses a fixed 40k reserve.
 
 ```json
 {

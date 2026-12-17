@@ -21,10 +21,11 @@ A level is reached at a fraction of the context limit, at an absolute token coun
 |---|---|---|---|
 | `medium` | 60% | 250k | — |
 | `high` | 70% | 400k | — |
-| `critical` | 85% | 500k | ≤ 32k left |
+| `critical` | 90% | 500k | ≤ 32k left, capped at 20% of the limit |
 
 - **Why both:** Absolute token limits bound quality degradation and per-call cost on 1M-token windows; fractions govern smaller windows; `critical`'s reserve leaves room for a handoff briefing or compaction on the smallest windows.
 - **Context limit:** Where the harness compacts on its own or the window ends, whichever comes first ([Sensing hooks](sensing.md)). When unknown, only absolute token limits apply.
+- **Reserve** — A 32k reserve alone would make small windows critical immediately. The default `reserveFraction` limits it to a fifth of the effective limit. Explicit `reserveTokens` without `reserveFraction` remains fixed. Fractions and absolute token thresholds must each be nondecreasing across levels.
 - **Override:** `PASEO_CONTINUITY_THRESHOLDS` (`THRESHOLDS_ENV`) accepts JSON matching `DEFAULT_THRESHOLDS` via `parseThresholds`. All three levels are required; invalid values log to stderr (hidden by default in harnesses) and fall back to defaults. End-to-end checks use this override to trigger levels without long sessions.
 
 ## Announcements and reset

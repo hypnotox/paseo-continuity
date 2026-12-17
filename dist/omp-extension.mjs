@@ -54,7 +54,7 @@ import { mkdir, open, readFile, rename, writeFile } from "node:fs/promises";
 var DEFAULT_THRESHOLDS = {
   medium: { fraction: 0.6, tokens: 25e4 },
   high: { fraction: 0.7, tokens: 4e5 },
-  critical: { fraction: 0.85, tokens: 5e5, reserveTokens: 32e3 }
+  critical: { fraction: 0.9, tokens: 5e5, reserveTokens: 32e3, reserveFraction: 0.2 }
 };
 var THRESHOLDS_ENV = "PASEO_CONTINUITY_THRESHOLDS";
 var URGENT_FIRST = ["critical", "high", "medium"];
@@ -64,10 +64,10 @@ function pressureLevel(usage, thresholds = DEFAULT_THRESHOLDS) {
     const threshold = thresholds[level];
     if (usage.usedTokens >= threshold.tokens) return level;
     if (fraction !== void 0 && fraction >= threshold.fraction) return level;
-    const { reserveTokens } = threshold;
-    if (reserveTokens !== void 0 && usage.limitTokens !== void 0 && usage.limitTokens - usage.usedTokens <= reserveTokens) {
-      return level;
-    }
+    const { reserveTokens, reserveFraction } = threshold;
+    if (reserveTokens === void 0 || usage.limitTokens === void 0) continue;
+    const reserve = reserveFraction === void 0 ? reserveTokens : Math.min(reserveTokens, usage.limitTokens * reserveFraction);
+    if (usage.limitTokens - usage.usedTokens <= reserve) return level;
   }
   return "low";
 }
@@ -78,18 +78,22 @@ function parseThreshold(value, level) {
   if (typeof value !== "object" || value === null) {
     throw new Error(`threshold "${level}" must be an object with fraction and tokens`);
   }
-  const { fraction, tokens, reserveTokens } = value;
-  if (typeof fraction !== "number" || !(fraction > 0)) {
+  const { fraction, tokens, reserveTokens, reserveFraction } = value;
+  if (typeof fraction !== "number" || !Number.isFinite(fraction) || fraction <= 0) {
     throw new Error(`threshold "${level}" needs a positive fraction`);
   }
   if (!isPositiveInteger(tokens)) {
     throw new Error(`threshold "${level}" needs a positive whole number of tokens`);
   }
-  if (reserveTokens === void 0) return { fraction, tokens };
+  if (reserveTokens === void 0 && reserveFraction === void 0) return { fraction, tokens };
   if (!isPositiveInteger(reserveTokens)) {
     throw new Error(`threshold "${level}" needs a positive whole number of reserve tokens`);
   }
-  return { fraction, tokens, reserveTokens };
+  if (reserveFraction === void 0) return { fraction, tokens, reserveTokens };
+  if (typeof reserveFraction !== "number" || !(reserveFraction > 0 && reserveFraction <= 1)) {
+    throw new Error(`threshold "${level}" needs reserveFraction in (0, 1]`);
+  }
+  return { fraction, tokens, reserveTokens, reserveFraction };
 }
 function parseThresholds(text) {
   const value = JSON.parse(text);
@@ -97,11 +101,18 @@ function parseThresholds(text) {
     throw new Error("thresholds must be a JSON object");
   }
   const record = value;
-  return {
+  const thresholds = {
     medium: parseThreshold(record.medium, "medium"),
     high: parseThreshold(record.high, "high"),
     critical: parseThreshold(record.critical, "critical")
   };
+  const { medium, high, critical } = thresholds;
+  for (const field of ["fraction", "tokens"]) {
+    if (medium[field] > high[field] || high[field] > critical[field]) {
+      throw new Error(`threshold ${field} must not decrease from medium to high to critical`);
+    }
+  }
+  return thresholds;
 }
 
 // sensing/files.ts
