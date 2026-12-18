@@ -1,6 +1,7 @@
 import { script } from "./script.generated.ts";
 
 // All live values, including theme colors, arrive as messages after the page is ready.
+// Wait for load so Paseo's bootstrap can signal the host before the chart starts sending messages.
 export const dialogHtml = `
 <style>
 *{box-sizing:border-box}
@@ -75,4 +76,4 @@ p{margin:7px 0 0;line-height:1.5}
     <p id="inspect">Hover, tap or use the arrow keys to inspect a reading. The chart begins with the first recorded data. Session totals can include earlier activity.</p>
   </details>
 </main>
-<script>${script}</script>`;
+<script>window.addEventListener("load",()=>{${script}},{once:true});</script>`;

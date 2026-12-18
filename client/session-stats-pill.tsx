@@ -16,7 +16,7 @@ import {
 } from "../shared/session-stats.ts";
 import { sessionHistorySubscription, sessionStatsSubscription } from "../shared/stats-contract.ts";
 import type { Colors, DialogMessage } from "./dialog/messages.ts";
-import { fallbackText } from "./dialog/status.ts";
+import { type FrameAttempt, fallbackText, frameAfterError } from "./dialog/status.ts";
 import { dialogHtml } from "./dialog/template.ts";
 
 type Send = (message: DialogMessage) => void;
@@ -42,17 +42,19 @@ interface DetailsProps {
 function Details({ agentId, view, colors, statsFailed, onClose }: DetailsProps) {
   const frame = useRef<HtmlFrameHandle>(null);
   const [ready, setReady] = useState(0);
-  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState<FrameAttempt>("first");
   const [height, setHeight] = useState(470);
   const send = useCallback<Send>((message) => frame.current?.postMessage(message), []);
   useEffect(() => {
     if (ready) send({ kind: "stats", view, colors, statsFailed });
   }, [ready, view, colors, statsFailed, send]);
 
-  if (failed) return <StreamedText phase="complete" text={fallbackText(view, statsFailed)} />;
+  if (attempt === "failed")
+    return <StreamedText phase="complete" text={fallbackText(view, statsFailed)} />;
   return (
     <>
       <HtmlFrame
+        key={attempt}
         ref={frame}
         html={dialogHtml}
         autoHeight={false}
@@ -64,7 +66,7 @@ function Details({ agentId, view, colors, statsFailed, onClose }: DetailsProps) 
           else if (typeof message === "number" && Number.isFinite(message) && message > 0)
             setHeight(message);
         }}
-        onError={() => setFailed(true)}
+        onError={({ type }) => setAttempt(frameAfterError(attempt, ready > 0, type))}
       />
       {ready > 0 && <History key={ready} agentId={agentId} send={send} />}
     </>

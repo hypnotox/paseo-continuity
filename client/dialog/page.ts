@@ -163,8 +163,8 @@ chart.addEventListener("keydown", (event) => {
   }
   event.preventDefault();
 });
-// Keyboard events inside the sandbox do not bubble to Paseo's modal.
-window.addEventListener("keydown", (event) => {
+// Finish the keystroke inside the focused frame before the modal unmounts it.
+window.addEventListener("keyup", (event) => {
   if (event.key === "Escape") window.parent.postMessage("close", "*");
 });
 new ResizeObserver(draw).observe(canvas);

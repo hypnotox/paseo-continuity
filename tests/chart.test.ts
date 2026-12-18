@@ -1,9 +1,20 @@
 import { describe, expect, it } from "vitest";
 import { historyPlot, nearestReading, positionAt, readingValue } from "../client/dialog/chart.ts";
-import { activityWarning, fallbackText } from "../client/dialog/status.ts";
+import { activityWarning, fallbackText, frameAfterError } from "../client/dialog/status.ts";
 import type { HistoryRow } from "../shared/history.ts";
 
 describe("session status without a working graph", () => {
+  it("only retries a missed first load before the page signals readiness", () => {
+    for (const error of ["navigation", "load"] as const) {
+      expect(frameAfterError("first", false, error)).toBe("retry");
+      expect(frameAfterError("retry", false, error)).toBe("failed");
+      expect(frameAfterError("first", true, error)).toBe("failed");
+    }
+    for (const error of ["script", "message", "csp"] as const) {
+      expect(frameAfterError("first", false, error)).toBe("failed");
+    }
+  });
+
   const view = {
     sinceInput: { steps: 4, compactions: 1, handoffs: 0 },
     session: { steps: 18, compactions: 3, handoffs: 1 },

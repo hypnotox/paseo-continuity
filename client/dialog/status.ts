@@ -1,6 +1,19 @@
+import type { HtmlFrameErrorEvent } from "@getpaseo/plugin/client/ui";
 import { type StatsView, spelledOut } from "../../shared/session-stats.ts";
 
 const reload = "Session updates paused. Reload Paseo to reconnect.";
+
+export type FrameAttempt = "first" | "retry" | "failed";
+
+/** Paseo web can report a missed load handshake as a navigation error under load. */
+export function frameAfterError(
+  attempt: Exclude<FrameAttempt, "failed">,
+  ready: boolean,
+  error: HtmlFrameErrorEvent["type"],
+): FrameAttempt {
+  if (attempt === "first" && !ready && (error === "navigation" || error === "load")) return "retry";
+  return "failed";
+}
 
 /** The stats subscription lives with the composer. Only history restarts on dialog open. */
 export function activityWarning(state: {
