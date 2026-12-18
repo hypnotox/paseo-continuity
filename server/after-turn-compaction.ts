@@ -11,7 +11,12 @@ import { queueContinuation, resumeText } from "./continuation.ts";
 import { type DeliveryAgent, findUserMessage } from "./delivery.ts";
 import type { PaseoAgentHandle, PaseoApi } from "./paseo-types.ts";
 import { OWN_MESSAGE_PREFIX, type PendingAction, pendingMetadata, readPending } from "./pending.ts";
-import { type CompactInput, compactCommand, compactsAsAutonomousTurn } from "./providers.ts";
+import {
+  type CompactInput,
+  compactCommand,
+  compactsAsAutonomousTurn,
+  dropsCompactionInstructions,
+} from "./providers.ts";
 import {
   beginTurnAction,
   lookAfterTurn,
@@ -26,7 +31,9 @@ import {
 /** The parts of Paseo's agent handle the after-turn compaction path uses. */
 type AfterTurnCompactionAgent = TurnActionAgent &
   DeliveryAgent & { readonly queue: Pick<PaseoAgentHandle["queue"], "withdraw"> };
-type Request = Extract<PendingAction, { kind: "compact-after-turn" }>;
+type Request = Extract<PendingAction, { kind: "compact-after-turn" }> & {
+  afterCompactMessage: string;
+};
 
 /** Paseo operations around the agent; `paseoCompactionContext` binds them, tests substitute them. */
 export interface AfterTurnCompactionContext {
@@ -126,9 +133,17 @@ export class AfterTurnCompactor {
       if ((agent.current()?.lastUserMessageAt ?? null) !== action.userMessageAt) {
         return this.#notify(agent, { reason: "messages" });
       }
+      // Before separate resume notes, only Codex carried its unused instructions forward.
+      const request = {
+        ...action,
+        afterCompactMessage:
+          action.afterCompactMessage ??
+          (dropsCompactionInstructions(provider) ? action.instructions : null) ??
+          "",
+      };
       finish = compactsAsAutonomousTurn(provider)
-        ? await this.#startAutonomous(context, action)
-        : await this.#startForeground(context, action);
+        ? await this.#startAutonomous(context, request)
+        : await this.#startForeground(context, request);
       if (finish) this.#finishing.add(agent.id);
     });
     if (finish) {

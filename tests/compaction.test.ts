@@ -254,6 +254,23 @@ describe("requestCompaction", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it("keeps the notes if dispatch beats withdrawal after a lost reply", async () => {
+    const agent = fakeAgent({
+      onSend: (target) => {
+        if (target.state.queue[0]?.text.startsWith("/compact")) startCompaction(target);
+      },
+    });
+    vi.spyOn(agent, "refresh")
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error("lost reply"));
+    await expect(
+      requestCompaction(asAgent(agent), "claude", compactInput("keep"), live()),
+    ).rejects.toThrow("lost reply");
+    endCompaction(agent, ["compaction"]);
+    await settleCompaction(asAgent(agent), COMPACT_TURN, new CompactionCancellations());
+    expect(texts(agent)).toEqual([expect.stringContaining("resume tests")]);
+  });
+
   it("serializes simultaneous queued compact_session tool calls through AgentWork", async () => {
     const agent = fakeAgent();
     const work = new AgentWork();

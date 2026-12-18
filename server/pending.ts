@@ -30,7 +30,8 @@ const actionSchema = z.discriminatedUnion("kind", [
     turnId: z.string(),
     unconfirmed: z.literal(true).optional(),
     instructions: z.string().nullable(),
-    afterCompactMessage: z.string(),
+    // A 0.2.x request only has instructions. Settlement knows how the provider used them.
+    afterCompactMessage: z.string().optional(),
     userMessageAt: z.string().nullable(),
   }),
   z.object({
@@ -73,10 +74,9 @@ export function readPending(
     ...value,
     userMessageAt: value.userMessageAt ?? null,
     startedAt: value.startedAt ?? 0,
-    afterCompactMessage:
-      value.afterCompactMessage ??
-      (value.kind === "compact" ? value.carriedInstructions : value.instructions) ??
-      "",
+    ...(value.kind === "compact"
+      ? { afterCompactMessage: value.afterCompactMessage ?? value.carriedInstructions ?? "" }
+      : {}),
   });
   return parsed.data;
 }

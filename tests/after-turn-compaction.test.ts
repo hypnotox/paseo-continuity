@@ -46,6 +46,28 @@ async function requested(codex: ReturnType<typeof fakeAfterTurn>, instructions?:
 }
 
 describe("AfterTurnCompactor.request", () => {
+  it.each(["omp", "codex"] as const)(
+    "keeps in-flight 0.2.x instructions in their original role on %s",
+    async (provider) => {
+      const harness = fakeAfterTurn(provider);
+      harness.state.metadata[PENDING] = {
+        kind: "compact-after-turn",
+        turnId: TURN,
+        userMessageAt: "t0",
+        instructions: "keep the plan",
+      };
+      harness.endTurn();
+      const settled = harness.compactor.settle(harness.context, TURN, completed);
+      await drain();
+      if (provider === "codex") harness.turnEnds(COMPACTION_TURN, completed);
+      await settled;
+      const [command, followUp] = harness.texts();
+      expect(command).toBe(provider === "omp" ? "/compact keep the plan" : "/compact");
+      expect(followUp).toContain("You requested compaction");
+      expect(followUp?.includes("keep the plan")).toBe(provider === "codex");
+    },
+  );
+
   it("records the compaction for the running turn without queuing anything", async () => {
     const codex = fakeCodex();
     await requested(codex);

@@ -40,12 +40,14 @@ export async function requestCompaction(
   if (signal.aborted) return stopped();
   const messageId = `${OWN_MESSAGE_PREFIX}compact-${randomUUID()}`;
   const { afterCompactMessage, instructions } = input;
+  let submitted = false;
   let confirmed = false;
   try {
     await agent.setMetadata(
       pendingMetadata({ kind: "compact", messageId, afterCompactMessage, startedAt: Date.now() }),
     );
     if (signal.aborted) return stopped();
+    submitted = true;
     await agent.send(compactCommand(provider, instructions), {
       activeTurnBehavior: "queue",
       messageId,
@@ -58,8 +60,9 @@ export async function requestCompaction(
   } finally {
     if (!confirmed) {
       const result = await agent.queue.withdraw(messageId);
-      // A dispatch in progress can no longer be withdrawn. Keep its notes until its turn ends.
-      if (result.withdrawn || result.reason === "not_found") {
+      // Once submitted, not_found can mean dispatch already finished. Recovery
+      // needs the notes until the transcript can establish what happened.
+      if (result.withdrawn || (result.reason === "not_found" && (!submitted || signal.aborted))) {
         await agent.refresh();
         const recorded = readPending(agent.metadata);
         if (recorded?.kind === "compact" && recorded.messageId === messageId)

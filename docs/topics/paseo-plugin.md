@@ -44,7 +44,7 @@ Behavior of `/compact <instructions>` through Paseo (established with Paseo 0.19
 | Codex | Calls `thread/compact/start` out of band | No (dropped) | No (cancels active turn; breaks queue) |
 | omp | Calls `runtimeSession.compact(instructions)` out of band | Yes | No (aborts active turn; runs under foreground mutation lock with no turn events) |
 
-Codex still accepts only `threadId` for `thread/compact/start` (0.178.0 generated app-server schema and Paseo 0.21.5 provider source). `agent.open.before` selects a strict tool schema per provider. Every harness requires `afterCompactMessage` for the follow-up. Only Claude Code, Antigravity and omp accept optional `instructions` to guide the summary. Keep the two strings separate.
+Codex still accepts only `threadId` for `thread/compact/start` (0.178.0 generated app-server schema and Paseo 0.21.5 provider source). `agent.open.before` selects a strict tool schema per provider. Every harness requires `afterCompactMessage` for the follow-up. Only Claude Code, Antigravity and omp accept optional `instructions` to guide the summary. Keep the two strings separate. For a 0.2.x request in flight, preserve the original use of `instructions`. Codex carried them forward and omp used them only for the summary. Ignore 0.1.0 records with `messageIds` because that version already queued both messages.
 
 ### Standard queued path (Claude Code, Antigravity, OpenCode)
 
@@ -54,7 +54,7 @@ Codex still accepts only `threadId` for `thread/compact/start` (0.178.0 generate
 - When that turn ends without cancellation, queue the resume notes even if tools ran, a peer sent a message, the model resumed work, or other turns are running or waiting. The follow-up gives newer user instructions priority and warns against repeating finished work.
 - Antigravity's model often keeps working in the compaction turn, even when the instructions do not ask it to, yet in other runs (such as when its summary says to wait) it stops after compacting. Claude Code and OpenCode ended the turn after compacting in the runs checked. On Antigravity the compaction turn has no compaction item, sometimes an assistant reply, and its turn ID is `acp:<message id>`; the plugin relies on neither. (Established with Paseo 0.20.3, Antigravity 1.5.27, Claude Code 2.1.340, and OpenCode 2.5.0 through an isolated daemon with throwaway agents.)
 - A failed summary can still look complete in Paseo. Claude Code and Antigravity report completed turns. On OpenCode 2.6.1 a scripted summary that violated the template produced a failed compaction record in the session database and a compaction item in Paseo 0.21.6. Keep the resume message neutral.
-- The action stays live until delivery is resolved. A second request cannot overwrite the notes after the command leaves the queue. Entries from 0.1.0 (`messageIds`) are ignored because that version already queued both messages.
+- The action stays live until delivery is resolved. A second request cannot overwrite the notes after the command leaves the queue. If confirmation fails after sending a command, try to withdraw it. After submission, `not_found` can mean dispatch already finished (Paseo 0.21.6 message delivery source). Retain the notes for reconciliation unless the tool was canceled or withdrawal succeeded.
 
 ### After-turn path (`compactsOutOfBand`: Codex and omp)
 
