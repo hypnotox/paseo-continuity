@@ -1,9 +1,24 @@
 import { describe, expect, it } from "vitest";
 import {
+  canceledByCompaction,
   compactToolDescription,
   continueAfterCompaction,
+  retiredGuidance,
   systemGuidance,
 } from "../shared/guidance.ts";
+
+it("identifies replayed prompts as earlier requests even when their replacements appear above", () => {
+  const replay = canceledByCompaction(false);
+  expect(replay).toMatch(/earlier|before compaction/i);
+  expect(replay).toMatch(/newer.*(first|precedence|priority)/i);
+});
+
+it("limits the retired agent's peer rule to the period before a human returns", () => {
+  const line = retiredGuidance("abc");
+  expect(line).toContain("abc");
+  expect(line).toMatch(/peer/i);
+  expect(line).toMatch(/until.*(human|user)/i);
+});
 
 it("describes the local summary capability and the separate follow-up", () => {
   expect(compactToolDescription(false)).toContain("cannot guide");

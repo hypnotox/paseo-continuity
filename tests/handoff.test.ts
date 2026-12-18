@@ -89,6 +89,19 @@ async function requested(world: ReturnType<typeof fakeWorld>, kickoff = "next") 
 }
 
 describe("HandoffCoordinator.request", () => {
+  it("explains ownership before a peer can wake the still-open predecessor", async () => {
+    const world = fakeWorld();
+    const result = await new HandoffCoordinator(new AgentWork(), report, carry).request(
+      world.context,
+      "next",
+      live(),
+    );
+    expect(result.text).toMatch(/end your turn/i);
+    expect(result.text).toMatch(/peer/i);
+    expect(result.text).toMatch(/cancel/i);
+    expect(result.text).toMatch(/human|user/i);
+  });
+
   it("records the handoff for the running turn", async () => {
     const world = fakeWorld();
     await requested(world);

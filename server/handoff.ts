@@ -6,6 +6,7 @@ import {
 } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import {
+  HANDOFF_SCHEDULED,
   HANDOFF_TOOL_DESCRIPTION,
   type HandoffCancellation,
   handoffCanceled,
@@ -153,7 +154,7 @@ export class HandoffCoordinator {
         );
       }
       return {
-        text: "The handoff is scheduled and starts when this turn ends. End your turn now.",
+        text: HANDOFF_SCHEDULED,
       };
     });
   }

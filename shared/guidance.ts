@@ -85,7 +85,7 @@ export function handoffCanceled(cancellation: HandoffCancellation): string {
   const cause = cancellationCause(cancellation);
   return insertedContext(
     "handoff",
-    `The handoff you requested with handoff_session was canceled because ${cause}. You remain the active agent. Call handoff_session again with an updated kickoff if a handoff is still right.`,
+    `The handoff you requested with handoff_session was canceled because ${cause}. You remain the active agent. Review any messages received since your request before resuming. Call handoff_session again with an updated kickoff if a handoff is still right.`,
   );
 }
 
@@ -108,7 +108,7 @@ export function canceledByCompaction(imagesDropped: boolean): string {
     : "";
   return insertedContext(
     "compact",
-    `Compaction canceled the user's message below when it started, so it is sent again.${images}`,
+    `Compaction interrupted the earlier user request below. Newer user instructions take precedence even if they appear above this replay.${images}`,
   );
 }
 
@@ -120,7 +120,11 @@ export function successorKickoff(predecessorId: string, kickoff: string): string
   );
 }
 
+/** A peer can reach the same live session while the successor starts. */
+export const HANDOFF_SCHEDULED =
+  "The handoff is scheduled. End your turn now. Leave the work to the successor. Until the handoff is canceled or a human gives you new instructions, end any turn started solely by a peer without acting or replying.";
+
 /** Paseo can open an archived predecessor before the plugin sees what woke it. */
 export function retiredGuidance(successorId: string): string {
-  return `Agent ${successorId} took over the previous task. Leave that work to the successor. If only a peer message woke you, end the turn without acting or replying. The plugin handles forwarding. Follow any new human instructions here.`;
+  return `Agent ${successorId} took over the previous task. Until a human gives you new instructions here, leave that work to the successor and end any turn started solely by a peer without acting or replying. The plugin handles forwarding during that time.`;
 }
