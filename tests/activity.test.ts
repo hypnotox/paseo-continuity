@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -136,9 +136,24 @@ describe("recordActivity", () => {
     expect((await read("a1.json")).steps.recent).toEqual([1, 2, 4]);
   });
 
+  it.each(["{", '{"steps":{"total":1000}}'])(
+    "never replaces an unreadable tally with a single observation (%s)",
+    async (content) => {
+      const file = path.join(countsDirectory(), "a1.json");
+      await mkdir(countsDirectory(), { recursive: true });
+      await writeFile(file, content);
+      const warnings: string[] = [];
+      await recordActivity({ kind: "agent", agentId: "a1" }, { steps: [999] }, (message) =>
+        warnings.push(message),
+      );
+      expect(await readFile(file, "utf8")).toBe(content);
+      expect(warnings).toEqual([expect.stringContaining("cannot record activity")]);
+    },
+  );
+
   it("reports a failure instead of throwing", async () => {
     const warnings: string[] = [];
-    // A directory where the file should be makes the write fail.
+    // A directory where the file should be makes reading it fail.
     await mkdir(path.join(countsDirectory(), "a1.json"), { recursive: true });
     await recordActivity({ kind: "agent", agentId: "a1" }, { steps: [2] }, (message) =>
       warnings.push(message),

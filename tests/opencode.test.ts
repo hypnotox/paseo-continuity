@@ -337,27 +337,25 @@ describe("OpenCodeSensing", () => {
 
   it("records each model call of a Paseo session as a step, with its compactions", async () => {
     const host = fakeHost();
-    const recorded: unknown[] = [];
+    const steps: unknown[] = [];
+    const compactions: number[] = [];
     const subject = new OpenCodeSensing({
       host,
       recordReading: async () => {},
       record: async (key, observed) => {
-        recorded.push({ key, observed });
+        expect(key).toEqual({ kind: "opencode", sessionId: "ses_1" });
+        steps.push(...(observed.steps ?? []));
+        compactions.push(...(observed.compactions ?? []));
       },
       thresholds: LOW,
       readConfigs: async () => [],
     });
     host.messages = [{ type: "compaction", status: "completed", time: { created: 30 } }];
     await subject.beforeModelCall(call({ paseo_compact_session: {} }));
-    expect(recorded).toEqual([
-      {
-        key: { kind: "opencode", sessionId: "ses_1" },
-        observed: { steps: [expect.any(Number)], compactions: [30] },
-      },
-    ]);
-    // Without Paseo's tools nobody reads the counts.
+    // Without Paseo's tools neither kind should be recorded.
     await subject.beforeModelCall(call());
-    expect(recorded).toHaveLength(1);
+    expect(steps).toEqual([expect.any(Number)]);
+    expect(compactions).toEqual([30]);
   });
 
   it("leaves subagent sessions alone", async () => {
@@ -397,8 +395,14 @@ describe("the bundled OpenCode plugin", () => {
   beforeEach(async () => {
     scratch = await mkdtemp(path.join(tmpdir(), "paseo-continuity-opencode-"));
     vi.stubEnv("XDG_CONFIG_HOME", scratch);
+    vi.stubEnv("HOME", scratch);
     vi.stubEnv("PASEO_CONTINUITY_THRESHOLDS", JSON.stringify(LOW));
   });
+
+  const activity = async () => {
+    const file = path.join(scratch, ".cache", "paseo-continuity", "counts", "opencode-ses_1.json");
+    return JSON.parse(await readFile(file, "utf8"));
+  };
 
   afterEach(async () => {
     vi.unstubAllEnvs();
@@ -423,7 +427,6 @@ describe("the bundled OpenCode plugin", () => {
         },
       },
     });
-    vi.stubEnv("HOME", scratch);
     const event = { ...call({ paseo_compact_session: {} }), messages: [] as { role: string }[] };
     await hook?.(event);
     expect(event.messages).toEqual([
@@ -462,15 +465,17 @@ describe("the bundled OpenCode plugin", () => {
         },
       },
     });
-    const event = { ...call(), messages: [] };
+    const event = { ...call({ paseo_compact_session: {} }), messages: [] };
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     try {
+      const startedAt = Date.now();
       const done = hook(event);
       await started.promise;
       await vi.advanceTimersByTimeAsync(5000);
       await done;
       expect(errors).toHaveBeenCalledWith(expect.stringContaining("timed out"));
+      expect(await activity()).toMatchObject({ steps: { total: 1, recent: [startedAt] } });
       pending.resolve([{ type: "compaction", status: "completed", time: { created: 30 } }]);
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(await host.storage.get("pressure/ses_1")).toBeUndefined();
@@ -500,10 +505,11 @@ describe("the bundled OpenCode plugin", () => {
         },
       },
     });
-    const event = { ...call(), messages: [] as object[] };
+    const event = { ...call({ paseo_compact_session: {} }), messages: [] as object[] };
     await hook?.(event);
     expect(event.messages).toEqual([]);
     expect(errors).toHaveBeenCalledWith("paseo-continuity: Error: session store unavailable");
     errors.mockRestore();
+    expect(await activity()).toMatchObject({ steps: { total: 1 } });
   });
 });

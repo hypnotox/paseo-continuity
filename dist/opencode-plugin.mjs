@@ -141,11 +141,12 @@ function observe(state, sample, thresholds = DEFAULT_THRESHOLDS) {
 }
 
 // sensing/files.ts
-async function readJson(file) {
+async function readJsonIfPresent(file) {
   try {
     return JSON.parse(await readFile(file, "utf8"));
-  } catch {
-    return void 0;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return void 0;
+    throw error;
   }
 }
 
@@ -210,7 +211,9 @@ async function writeCounts(key, observed) {
   const name = countsFileName(key);
   if (name === void 0) return;
   const file = path2.join(homedir2(), ...COUNTS_DIRECTORY, name);
-  const before = parseActivityCounts(await readJson(file)) ?? NO_ACTIVITY;
+  const stored = await readJsonIfPresent(file);
+  const before = stored === void 0 ? NO_ACTIVITY : parseActivityCounts(stored);
+  if (!before) throw new Error("Invalid activity counts");
   const after = {
     steps: addSteps(before.steps, observed.steps ?? []),
     compactions: addOccurrences(before.compactions, observed.compactions ?? [])
@@ -528,19 +531,22 @@ var OpenCodeSensing = class {
     }
   }
   async measure(event, current) {
+    const at = Date.now();
     const { sessionID } = event;
     if (await this.isSubagent(sessionID)) return void 0;
     const { host } = this.options;
+    const counts = CONTINUITY_TOOL in event.tools ? { kind: "opencode", sessionId: sessionID } : void 0;
+    if (counts) await this.options.record(counts, { steps: [at] });
+    if (!current()) return void 0;
     const messages = await host.session.context({ sessionID });
+    if (!current()) return void 0;
+    if (counts) {
+      const compactions = readOpenCodeCompactions(messages);
+      if (compactions.length) await this.options.record(counts, { compactions });
+    }
     const transcript = readOpenCodeMessages(messages);
     const key = stateKey(sessionID);
-    const underPaseo = CONTINUITY_TOOL in event.tools;
-    if (underPaseo) {
-      const observed = { steps: [Date.now()], compactions: readOpenCodeCompactions(messages) };
-      await this.options.record({ kind: "opencode", sessionId: sessionID }, observed);
-    }
-    const audience = underPaseo ? "tools" : "user";
-    if (!current()) return void 0;
+    const audience = counts ? "tools" : "user";
     const limitTokens = transcript.usage === void 0 ? void 0 : await this.limitFor(event.model);
     await this.writes.get(sessionID);
     if (!current()) return void 0;
@@ -554,8 +560,8 @@ var OpenCodeSensing = class {
       limitTokens,
       thresholds: this.options.thresholds
     });
-    if (underPaseo && result.reading) {
-      await this.options.recordReading({ kind: "opencode", sessionId: sessionID }, result.reading);
+    if (counts && result.reading) {
+      await this.options.recordReading(counts, result.reading);
       if (!current()) return void 0;
     }
     const line = result.notice ?? (result.cleared ? pressureResetNotice() : void 0);

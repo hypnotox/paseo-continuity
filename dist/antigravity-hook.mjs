@@ -178,12 +178,16 @@ function agentsDirectory() {
 function sessionsDirectory() {
   return path.join(path.dirname(agentsDirectory()), "sessions");
 }
-async function readJson(file) {
+async function readJsonIfPresent(file) {
   try {
     return JSON.parse(await readFile(file, "utf8"));
-  } catch {
-    return void 0;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return void 0;
+    throw error;
   }
+}
+async function readJson(file) {
+  return readJsonIfPresent(file).catch(() => void 0);
 }
 async function readStatus(agentId) {
   const name = statusFileName(agentId);
@@ -303,7 +307,9 @@ async function writeCounts(key, observed) {
   const name = countsFileName(key);
   if (name === void 0) return;
   const file = path3.join(homedir3(), ...COUNTS_DIRECTORY, name);
-  const before = parseActivityCounts(await readJson(file)) ?? NO_ACTIVITY;
+  const stored = await readJsonIfPresent(file);
+  const before = stored === void 0 ? NO_ACTIVITY : parseActivityCounts(stored);
+  if (!before) throw new Error("Invalid activity counts");
   const after = {
     steps: addSteps(before.steps, observed.steps ?? []),
     compactions: addOccurrences(before.compactions, observed.compactions ?? [])

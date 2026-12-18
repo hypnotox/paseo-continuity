@@ -108,21 +108,24 @@ export class OpenCodeSensing {
     event: ContextHookEvent,
     current: () => boolean,
   ): Promise<string | undefined> {
+    const at = Date.now();
     const { sessionID } = event;
     if (await this.isSubagent(sessionID)) return undefined;
     const { host } = this.options;
+    const counts: CountsKey | undefined =
+      CONTINUITY_TOOL in event.tools ? { kind: "opencode", sessionId: sessionID } : undefined;
+    // The hook itself is a step, even if the session read fails or times out.
+    if (counts) await this.options.record(counts, { steps: [at] });
+    if (!current()) return undefined;
     const messages = await host.session.context({ sessionID });
+    if (!current()) return undefined;
+    if (counts) {
+      const compactions = readOpenCodeCompactions(messages);
+      if (compactions.length) await this.options.record(counts, { compactions });
+    }
     const transcript = readOpenCodeMessages(messages);
     const key = stateKey(sessionID);
-    // The continuity tool marks a Paseo session, the only kind whose activity anyone reads.
-    const underPaseo = CONTINUITY_TOOL in event.tools;
-    if (underPaseo) {
-      // This hook runs once before each model call, so each run is one model step.
-      const observed = { steps: [Date.now()], compactions: readOpenCodeCompactions(messages) };
-      await this.options.record({ kind: "opencode", sessionId: sessionID }, observed);
-    }
-    const audience: AdviceAudience = underPaseo ? "tools" : "user";
-    if (!current()) return undefined;
+    const audience: AdviceAudience = counts ? "tools" : "user";
     const limitTokens =
       transcript.usage === undefined ? undefined : await this.limitFor(event.model);
     await this.writes.get(sessionID);
@@ -137,8 +140,8 @@ export class OpenCodeSensing {
       limitTokens,
       thresholds: this.options.thresholds,
     });
-    if (underPaseo && result.reading) {
-      await this.options.recordReading({ kind: "opencode", sessionId: sessionID }, result.reading);
+    if (counts && result.reading) {
+      await this.options.recordReading(counts, result.reading);
       if (!current()) return undefined;
     }
     const line = result.notice ?? (result.cleared ? pressureResetNotice() : undefined);

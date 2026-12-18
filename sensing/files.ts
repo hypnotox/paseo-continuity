@@ -30,12 +30,18 @@ function sessionsDirectory(): string {
   return path.join(path.dirname(agentsDirectory()), "sessions");
 }
 
-export async function readJson(file: string): Promise<unknown> {
+/** For read-modify-write updates, absence is the only safe reason to start fresh. */
+export async function readJsonIfPresent(file: string): Promise<unknown> {
   try {
     return JSON.parse(await readFile(file, "utf8"));
-  } catch {
-    return undefined;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    throw error;
   }
+}
+
+export async function readJson(file: string): Promise<unknown> {
+  return readJsonIfPresent(file).catch(() => undefined);
 }
 
 /** The status the Paseo plugin publishes for an agent, or undefined when there is none. */

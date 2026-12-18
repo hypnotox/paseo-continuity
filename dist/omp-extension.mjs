@@ -119,11 +119,12 @@ function parseThresholds(text) {
 }
 
 // sensing/files.ts
-async function readJson(file) {
+async function readJsonIfPresent(file) {
   try {
     return JSON.parse(await readFile(file, "utf8"));
-  } catch {
-    return void 0;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return void 0;
+    throw error;
   }
 }
 
@@ -192,7 +193,9 @@ async function writeCounts(key, observed) {
   const name = countsFileName(key);
   if (name === void 0) return;
   const file = path2.join(homedir2(), ...COUNTS_DIRECTORY, name);
-  const before = parseActivityCounts(await readJson(file)) ?? NO_ACTIVITY;
+  const stored = await readJsonIfPresent(file);
+  const before = stored === void 0 ? NO_ACTIVITY : parseActivityCounts(stored);
+  if (!before) throw new Error("Invalid activity counts");
   const after = {
     steps: addSteps(before.steps, observed.steps ?? []),
     compactions: addOccurrences(before.compactions, observed.compactions ?? [])

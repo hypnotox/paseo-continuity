@@ -13,7 +13,7 @@ import {
   parseActivityCounts,
   type Tally,
 } from "../shared/activity.ts";
-import { readJson } from "./files.ts";
+import { readJsonIfPresent } from "./files.ts";
 import { recordHistory } from "./history.ts";
 
 export type ObservedStep = number | { readonly at: number; readonly responseId: string };
@@ -82,7 +82,9 @@ async function writeCounts(key: CountsKey, observed: Observed): Promise<number[]
   const name = countsFileName(key);
   if (name === undefined) return;
   const file = path.join(homedir(), ...COUNTS_DIRECTORY, name);
-  const before = parseActivityCounts(await readJson(file)) ?? NO_ACTIVITY;
+  const stored = await readJsonIfPresent(file);
+  const before = stored === undefined ? NO_ACTIVITY : parseActivityCounts(stored);
+  if (!before) throw new Error("Invalid activity counts");
   const after: ActivityCounts = {
     steps: addSteps(before.steps, observed.steps ?? []),
     compactions: addOccurrences(before.compactions, observed.compactions ?? []),
