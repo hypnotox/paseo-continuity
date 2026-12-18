@@ -195,6 +195,24 @@ describe("action recovery on an agent snapshot", () => {
     expect(attempts).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps the problem visible and finishes the action even if both notifications fail", async () => {
+    const { agent, ref, observe, advance, send } = fixture();
+    const attempts = vi.spyOn(agent, "send").mockRejectedValue(new Error("not admitted"));
+    send.mockRejectedValue(new Error("notification service unavailable"));
+    await queueContinuation(ref, "notes");
+    observe();
+    await advance(15);
+    expect(readIssue(agent.metadata)?.message).toContain("resume");
+    expect(readPending(agent.metadata)).toBeUndefined();
+    expect(send).toHaveBeenCalledTimes(1);
+    await advance(180);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(attempts).toHaveBeenCalledTimes(2);
+    expect(readIssue(agent.metadata)?.message).toContain("resume");
+    expect(readIssue(agent.metadata)?.retryAt).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("does not block a tool called in the confirmed resume turn before the next timer", async () => {
     const { agent, ref, state } = fixture();
     await queueContinuation(ref, "next step");

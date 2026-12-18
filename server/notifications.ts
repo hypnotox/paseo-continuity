@@ -17,6 +17,26 @@ export function readIssue(metadata: IssueAgent["metadata"] | undefined) {
 
 export const clearIssue = { [ISSUE_KEY]: null };
 
+// The session warning and pending-state update must survive a notification service failure.
+async function tryNotify(
+  notifications: PluginNotifications,
+  agentId: string,
+  id: string,
+  message: string,
+): Promise<boolean> {
+  try {
+    const result = await notifications.send({
+      title: "Continuity needs attention",
+      body: message,
+      key: id,
+      open: { type: "agent", agentId },
+    });
+    return result.status !== "rate_limited";
+  } catch {
+    return false;
+  }
+}
+
 /** Surface a durable, content-free warning without sending a prompt to the agent. */
 export async function alertUser(
   agent: IssueAgent,
@@ -30,13 +50,8 @@ export async function alertUser(
     if (Object.keys(patch).length) await agent.setMetadata(patch);
     return retryAlert(agent, notifications);
   }
-  const result = await notifications.send({
-    title: "Continuity needs attention",
-    body: message,
-    key: id,
-    open: { type: "agent", agentId: agent.id },
-  });
-  const retry = result.status === "rate_limited" ? { retryAt: Date.now() + 65000 } : {};
+  const sent = await tryNotify(notifications, agent.id, id, message);
+  const retry = sent ? {} : { retryAt: Date.now() + 65000 };
   await agent.setMetadata({ ...patch, [ISSUE_KEY]: { id, message, ...retry } });
   return retry.retryAt ? 65000 : undefined;
 }
@@ -50,12 +65,7 @@ export async function retryAlert(
   if (!issue?.retryAt) return;
   if (issue.retryAt > Date.now()) return issue.retryAt - Date.now();
   const { id, message } = issue;
-  await notifications.send({
-    title: "Continuity needs attention",
-    body: message,
-    key: id,
-    open: { type: "agent", agentId: agent.id },
-  });
+  await tryNotify(notifications, agent.id, id, message);
   await agent.setMetadata({ [ISSUE_KEY]: { id, message } });
   return undefined;
 }
