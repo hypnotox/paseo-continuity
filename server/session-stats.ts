@@ -16,6 +16,7 @@ import type { CountsSource } from "./counts-store.ts";
 import { readIssue } from "./notifications.ts";
 import type { JsonValue, PaseoAgent, PaseoAgentUpdate, PaseoApi } from "./paseo-types.ts";
 import { PREDECESSOR_KEY, readPending } from "./pending.ts";
+import { findTimelineRows } from "./timeline.ts";
 import { readTransfer } from "./transfer.ts";
 import { inputTime } from "./turn-input.ts";
 
@@ -44,6 +45,16 @@ function countsFileOf(agent: AgentFacts): string | undefined {
   if (agent.provider !== "opencode") return countsFileName({ kind: "agent", agentId: agent.id });
   const sessionId = agent.persistence?.sessionId;
   return sessionId === undefined ? undefined : countsFileName({ kind: "opencode", sessionId });
+}
+
+/** A handoff snapshot can know OpenCode's session ID before the agent feed catches up. */
+function updateFile(tracked: Tracked, agent: AgentFacts): boolean {
+  const fileName = countsFileOf(agent);
+  if (!fileName || fileName === tracked.fileName) return false;
+  tracked.fileName = fileName;
+  tracked.source = { ...tracked.source, current: historyFileName(fileName) };
+  delete tracked.counts;
+  return true;
 }
 
 function predecessorOf(metadata: Readonly<Record<string, JsonValue>> | null | undefined) {
@@ -150,14 +161,9 @@ export class SessionStatsTracker {
     }
     const known = this.#agents.get(agent.id);
     if (known !== undefined) {
-      const fileName = countsFileOf(agent);
       known.activity = activityOf(agent);
-      if (fileName !== undefined && fileName !== known.fileName) {
-        known.fileName = fileName;
-        known.source = { ...known.source, current: historyFileName(fileName) };
-        delete known.counts;
-        this.#refresh(agent.id);
-      } else if (this.#listeners.has(agent.id)) this.#publish(agent.id, known);
+      if (updateFile(known, agent)) this.#refresh(agent.id);
+      else if (this.#listeners.has(agent.id)) this.#publish(agent.id, known);
       return;
     }
     const { tracked, unsaved } = trackedOf(agent);
@@ -174,12 +180,12 @@ export class SessionStatsTracker {
    */
   async turnStarted(agent: PluginHookAgent, turnId: string | null, paseo: PaseoApi): Promise<void> {
     if (turnId === null) return;
-    // Two turns, so a turn that already ended is still in the tail when the next one started meanwhile.
-    const { entries } = await paseo.agents.ref(agent.id).timeline.refetch({
-      direction: "tail",
-      limit: 2,
-      wholeTurns: true,
-    });
+    // A following turn may have already filled the tail while this hook was waiting.
+    const entries = await findTimelineRows(
+      paseo.agents.ref(agent.id).timeline,
+      { recentTurns: 2 },
+      (entry) => entry.turnId === turnId,
+    );
     const at = inputTime(entries, turnId, agent.parentAgentId);
     if (at === undefined) return;
     await this.#run(agent.id, async () => {
@@ -192,11 +198,14 @@ export class SessionStatsTracker {
   }
 
   /** The metadata a handoff successor is created with, so its session continues this one. */
-  successorMetadata(agent: PluginHookAgent): Promise<Record<string, JsonValue>> {
-    const tracked = this.#track(agent);
+  successorMetadata(agent: AgentFacts): Promise<Record<string, JsonValue>> {
     let metadata: Record<string, JsonValue> = {};
     return this.#run(agent.id, async () => {
-      const view = (await this.#update(agent.id)) ?? viewOf(tracked.stats, undefined);
+      const tracked = this.#track(agent);
+      updateFile(tracked, agent);
+      // Saving the input mark on the old agent can fail independently of the handoff.
+      await this.#read(agent.id, tracked).catch(this.#report);
+      const view = viewOf(tracked.stats, tracked.counts);
       const history = [
         ...tracked.source.previous,
         { fileName: tracked.source.current, until: Date.now() },
@@ -220,7 +229,7 @@ export class SessionStatsTracker {
   }
 
   /** The tracked entry, made from the hook's payload when the feed has not reported the agent yet. */
-  #track(agent: PluginHookAgent): Tracked {
+  #track(agent: AgentFacts): Tracked {
     const known = this.#agents.get(agent.id);
     if (known !== undefined) return known;
     const { tracked } = trackedOf(agent);
@@ -246,16 +255,17 @@ export class SessionStatsTracker {
    * filled in while the counts can still place it, whether or not anyone
    * watches, so the counter stays exact once they no longer can.
    */
-  async #update(agentId: string): Promise<StatsView | undefined> {
+  async #update(agentId: string): Promise<void> {
     const tracked = this.#agents.get(agentId);
     if (tracked === undefined) return;
     await this.#read(agentId, tracked);
-    return this.#publish(agentId, tracked);
+    this.#publish(agentId, tracked);
   }
 
   /** A change of action or usage does not require rereading the counts file. */
-  #publish(agentId: string, tracked: Tracked): StatsView | undefined {
+  #publish(agentId: string, tracked: Tracked): void {
     const listeners = this.#listeners.get(agentId);
+    if (!listeners) return;
     const unavailable = !tracked.counts && !tracked.stats.carriedSession.handoffs;
     const { window, ...activity } = tracked.activity;
     if (
@@ -263,7 +273,7 @@ export class SessionStatsTracker {
       !window &&
       !activity.operation &&
       !activity.problem &&
-      !Array.from(listeners?.values() ?? []).some(Boolean)
+      !Array.from(listeners.values()).some(Boolean)
     )
       return;
     const view: StatsView = {
@@ -271,14 +281,12 @@ export class SessionStatsTracker {
       ...activity,
       ...(unavailable ? { countsUnavailable: true, ...(window ? { window } : {}) } : {}),
     };
-    if (listeners === undefined) return view;
     const shown = JSON.stringify([view, tracked.fileName]);
     for (const [listener, seen] of listeners) {
       if (seen === shown) continue;
       listeners.set(listener, shown);
       listener(view, tracked.source);
     }
-    return view;
   }
 
   async #read(agentId: string, tracked: Tracked): Promise<void> {

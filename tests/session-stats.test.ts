@@ -2,7 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { PluginHookAgent } from "@getpaseo/plugin/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { type CountsSource, CountsStore } from "../server/counts-store.ts";
 import type { PaseoAgentUpdate, PaseoApi } from "../server/paseo-types.ts";
 import { SessionStatsTracker } from "../server/session-stats.ts";
@@ -195,7 +195,10 @@ function fakeCounts(initial: Record<string, ActivityCounts> = {}) {
   };
 }
 
-function fakePaseo(entries: Entry[] = []) {
+function fakePaseo(
+  entries: Entry[] = [],
+  refetch: () => Promise<object> = async () => ({ entries }),
+) {
   const metadata = new Map<string, Record<string, unknown>>();
   const paseo = {
     agents: {
@@ -203,7 +206,7 @@ function fakePaseo(entries: Entry[] = []) {
         setMetadata: async (patch: Record<string, unknown>) => {
           metadata.set(id, { ...metadata.get(id), ...patch });
         },
-        timeline: { refetch: async () => ({ entries }) },
+        timeline: { refetch },
       }),
     },
   } as unknown as PaseoApi;
@@ -275,6 +278,39 @@ describe("SessionStatsTracker", () => {
     expect(carried[STATS_KEY]).toMatchObject({ carriedSinceInput: { steps: 100, handoffs: 1 } });
   });
 
+  it("finds the input when a later notification turn already fills the timeline tail", async () => {
+    const refetch = vi
+      .fn()
+      .mockResolvedValueOnce({
+        entries: [
+          entry("t2", T, delivered("agent_finished")),
+          entry("t2", T, { type: "assistant_message" }),
+        ],
+        hasOlder: true,
+        startCursor: { epoch: "e", seq: 4 },
+      })
+      .mockResolvedValueOnce({ entries: [entry("t1", T, user("m1"))] });
+    const { paseo, metadata } = fakePaseo([], refetch);
+    const tracker = new SessionStatsTracker(fakeCounts().source, (e) => expect.fail(String(e)));
+    tracker.start(paseo);
+    await tracker.turnStarted(hookAgent("a"), "t1", paseo);
+    expect(metadata.get("a")?.[STATS_KEY]).toMatchObject({ input: { at: Date.parse(T) } });
+    expect(refetch).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        direction: "before",
+        wholeTurns: true,
+        cursor: { epoch: "e", seq: 4 },
+      }),
+    );
+  });
+
+  it("surfaces timeline errors rather than treating them as turns without input", async () => {
+    const { paseo } = fakePaseo([], async () => ({ entries: [], error: "unavailable" }));
+    const tracker = new SessionStatsTracker(fakeCounts().source, (e) => expect.fail(String(e)));
+    tracker.start(paseo);
+    await expect(tracker.turnStarted(hookAgent("a"), "t1", paseo)).rejects.toThrow("unavailable");
+  });
+
   it("keeps the later input mark when turn hooks finish out of order", async () => {
     const later = "2026-12-10T10:00:05.000Z";
     const files = fakeCounts();
@@ -301,6 +337,42 @@ describe("SessionStatsTracker", () => {
     tracker.apply(upsert({ id: "a", provider: "opencode", persistence: { sessionId: "ses_1" } }));
     await settle();
     expect(views.map((view) => view.session.steps)).toEqual([2]);
+  });
+
+  it("keeps known history and fresh counts on handoff if saving an input total fails", async () => {
+    const files = fakeCounts();
+    const errors: unknown[] = [];
+    const tracker = new SessionStatsTracker(files.source, (e) => errors.push(e));
+    const { paseo, metadata } = fakePaseo();
+    const saved = withInput(freshStats("old"), 10);
+    tracker.start(paseo);
+    tracker.apply(upsert({ id: "old", metadata: { [STATS_KEY]: statsMetadata(saved) } }));
+    await settle();
+    vi.spyOn(files.source, "read").mockResolvedValueOnce(counts([1, 21]));
+    const failure = new Error("metadata offline");
+    vi.spyOn(metadata, "set").mockImplementationOnce(() => {
+      throw failure;
+    });
+    const carried = await tracker.successorMetadata(hookAgent("old"));
+    expect(errors).toContain(failure);
+    expect(carried[STATS_KEY]).toMatchObject({
+      carriedSession: { steps: 2, handoffs: 1 },
+      carriedSinceInput: { steps: 1, handoffs: 1 },
+      history: [{ fileName: "old.jsonl", until: expect.any(Number) }],
+    });
+  });
+
+  it("carries OpenCode readings and counts when only the handoff snapshot has the session ID", async () => {
+    const files = fakeCounts({ "opencode-ses_1.json": counts([10, 20], [15]) });
+    const tracker = new SessionStatsTracker(files.source, (e) => expect.fail(String(e)));
+    tracker.start(fakePaseo().paseo);
+    tracker.apply(upsert({ id: "old", provider: "opencode" }));
+    const snapshot = { provider: "opencode", persistence: { sessionId: "ses_1" } };
+    const carried = await tracker.successorMetadata(hookAgent("old", snapshot));
+    expect(carried[STATS_KEY]).toMatchObject({
+      carriedSession: { steps: 2, compactions: 1, handoffs: 1 },
+      history: [{ fileName: "opencode-ses_1.jsonl", until: expect.any(Number) }],
+    });
   });
 
   it("preserves input totals until OpenCode reports the session and across failed reads", async () => {

@@ -1,8 +1,9 @@
 import { canceledByCompaction, continueAfterCompaction } from "../shared/guidance.ts";
-import { type DeliveryAgent, deliver, findTimelineRows, newDelivery } from "./delivery.ts";
+import { type DeliveryAgent, deliver, newDelivery } from "./delivery.ts";
 import { clearIssue } from "./notifications.ts";
 import type { PaseoAgentHandle } from "./paseo-types.ts";
 import { OWN_MESSAGE_PREFIX, type PendingAction, pendingMetadata, readPending } from "./pending.ts";
+import { findTimelineRows } from "./timeline.ts";
 
 type ResumeAgent = DeliveryAgent & Pick<PaseoAgentHandle, "metadata" | "setMetadata">;
 
@@ -29,9 +30,8 @@ export async function resumeText(
   for (const id of action.kind === "compacting" ? (action.interrupted ?? []) : []) {
     const rows = await findTimelineRows(
       agent.timeline,
-      action.startedAt,
+      { since: action.startedAt, wholeTurns: true },
       (entry) => entry.turnId === id,
-      true,
     );
     if (!rows.length) throw new Error("Cannot find the interrupted turn in the transcript");
     for (const { item } of rows) {

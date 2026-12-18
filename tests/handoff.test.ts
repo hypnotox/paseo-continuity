@@ -214,6 +214,24 @@ describe("HandoffCoordinator.request", () => {
 });
 
 describe("HandoffCoordinator.settle", () => {
+  it("uses the current snapshot when carrying a predecessor's stats", async () => {
+    const world = fakeWorld();
+    const snapshot = world.context.agent.current();
+    const persistence = { sessionId: "ses_1" };
+    Object.assign(world.context.agent, {
+      current: () => ({ ...snapshot, id: ORIGIN.id, provider: "opencode", persistence }),
+    });
+    const seen: unknown[] = [];
+    const coordinator = new HandoffCoordinator(new AgentWork(), report, async (agent) => {
+      seen.push(agent);
+      return CARRIED;
+    });
+    await coordinator.request(world.context, "next", live());
+    world.endTurn();
+    await coordinator.settle(world.context, TURN, completed);
+    expect(seen).toEqual([expect.objectContaining({ id: ORIGIN.id, persistence })]);
+  });
+
   it("creates the successor with the old configuration and records ownership before sending the kickoff", async () => {
     const world = fakeWorld();
     world.state.metadata["paseo-continuity.creation"] = { systemPrompt: "be terse" };

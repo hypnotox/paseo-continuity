@@ -64,6 +64,7 @@ export function fakeAgent(id = "old-agent") {
       return state.activeTurn;
     },
     current: () => ({
+      id,
       provider: "claude",
       model: "opus",
       currentModeId: "default",

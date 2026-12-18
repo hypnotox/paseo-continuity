@@ -104,14 +104,14 @@ export function successorSpec(
 export class HandoffCoordinator {
   readonly #work: AgentWork;
   readonly #report: (error: unknown) => void;
-  readonly #carry: (origin: PluginHookAgent) => Promise<Readonly<Record<string, JsonValue>>>;
+  readonly #carry: (snapshot: PaseoAgent) => Promise<Readonly<Record<string, JsonValue>>>;
   readonly #watches = new Map<string, () => void>();
 
   /** `carry` gives the metadata a successor continues the session with. */
   constructor(
     work: AgentWork,
     report: (error: unknown) => void,
-    carry: (origin: PluginHookAgent) => Promise<Readonly<Record<string, JsonValue>>>,
+    carry: (snapshot: PaseoAgent) => Promise<Readonly<Record<string, JsonValue>>>,
   ) {
     this.#work = work;
     this.#report = report;
@@ -209,7 +209,7 @@ export class HandoffCoordinator {
         return this.#notify(agent, { reason: "failed", error: "Paseo returned no agent snapshot" });
       }
       // A lost turn counter must not cost the handoff.
-      const carried = await this.#carry(context.origin).catch((error: unknown) => {
+      const carried = await this.#carry(snapshot).catch((error: unknown) => {
         this.#report(error);
         return {};
       });
