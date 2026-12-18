@@ -2,6 +2,10 @@ import type { PluginNotifications } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import type { JsonValue, PaseoAgentHandle } from "./paseo-types.ts";
 
+export interface AlertRetry {
+  readonly retryAt: number;
+}
+
 const ISSUE_KEY = "paseo-continuity.issue";
 const issueSchema = z.object({
   id: z.string(),
@@ -44,26 +48,26 @@ export async function alertUser(
   id: string,
   message: string,
   patch: Record<string, JsonValue> = {},
-): Promise<number | undefined> {
+): Promise<AlertRetry | undefined> {
   const prior = readIssue(agent.metadata);
   if (prior?.id === id && prior.message === message) {
     if (Object.keys(patch).length) await agent.setMetadata(patch);
     return retryAlert(agent, notifications);
   }
   const sent = await tryNotify(notifications, agent.id, id, message);
-  const retry = sent ? {} : { retryAt: Date.now() + 65000 };
+  const retry = sent ? undefined : { retryAt: Date.now() + 65000 };
   await agent.setMetadata({ ...patch, [ISSUE_KEY]: { id, message, ...retry } });
-  return retry.retryAt ? 65000 : undefined;
+  return retry;
 }
 
 /** One independent retry. The issue stays visible in the session details either way. */
 export async function retryAlert(
   agent: IssueAgent,
   notifications: PluginNotifications,
-): Promise<number | undefined> {
+): Promise<AlertRetry | undefined> {
   const issue = readIssue(agent.metadata);
   if (!issue?.retryAt) return;
-  if (issue.retryAt > Date.now()) return issue.retryAt - Date.now();
+  if (issue.retryAt > Date.now()) return { retryAt: issue.retryAt };
   const { id, message } = issue;
   await tryNotify(notifications, agent.id, id, message);
   await agent.setMetadata({ [ISSUE_KEY]: { id, message } });

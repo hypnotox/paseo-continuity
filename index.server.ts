@@ -34,8 +34,8 @@ export default function contribute(server: PluginServerContext) {
     work,
     report,
     server.notifications,
-    (id) => afterTurnCompactions.isFinishing(id),
-    afterTurnCompactions.cancellations,
+    afterTurnCompactions,
+    handoffs,
   );
   // Only hooks and handlers receive the plugin's Paseo API.
   let feed: AgentFeed | undefined;

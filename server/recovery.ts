@@ -1,9 +1,10 @@
 import type { PluginNotifications } from "@getpaseo/plugin/server";
+import type { AfterTurnCompactor } from "./after-turn-compaction.ts";
 import type { AgentWork } from "./agent-work.ts";
-import type { CompactionCancellations } from "./cancellations.ts";
 import { checkContinuation, queueContinuation, resumeText } from "./continuation.ts";
 import { findUserMessage } from "./delivery.ts";
-import { alertUser, retryAlert } from "./notifications.ts";
+import type { HandoffCoordinator } from "./handoff.ts";
+import { type AlertRetry, alertUser, retryAlert } from "./notifications.ts";
 import type { PaseoAgentHandle, PaseoApi } from "./paseo-types.ts";
 import { pendingMetadata, readPending } from "./pending.ts";
 import { checkTransfer, readTransfer } from "./transfer.ts";
@@ -24,6 +25,7 @@ interface Check {
   timer?: ReturnType<typeof setTimeout>;
   idleCommand?: string;
   errors: number;
+  waitingForAlert: boolean;
 }
 
 /**
@@ -35,22 +37,22 @@ export class ActionRecovery {
   readonly #work: AgentWork;
   readonly #report: (error: unknown) => void;
   readonly #notifications: PluginNotifications;
-  readonly #finishing: (agentId: string) => boolean;
-  readonly #cancellations: CompactionCancellations;
+  readonly #compactor: Pick<AfterTurnCompactor, "isFinishing" | "cancellations">;
+  readonly #handoffs: Pick<HandoffCoordinator, "unwatch">;
   readonly #checks = new Map<string, Check>();
 
   constructor(
     work: AgentWork,
     report: (error: unknown) => void,
     notifications: PluginNotifications,
-    finishing: (agentId: string) => boolean,
-    cancellations: CompactionCancellations,
+    compactor: Pick<AfterTurnCompactor, "isFinishing" | "cancellations">,
+    handoffs: Pick<HandoffCoordinator, "unwatch">,
   ) {
     this.#work = work;
     this.#report = report;
     this.#notifications = notifications;
-    this.#finishing = finishing;
-    this.#cancellations = cancellations;
+    this.#compactor = compactor;
+    this.#handoffs = handoffs;
     work.stopped.addEventListener(
       "abort",
       () => {
@@ -69,31 +71,38 @@ export class ActionRecovery {
     reason: string | undefined,
     pending = readPending(paseo.agents.ref(agentId).metadata),
   ) {
-    if (this.#finishing(agentId) || !pending || "turnId" in pending) return;
+    if (this.#compactor.isFinishing(agentId) || !pending || "turnId" in pending) return;
     this.watch(paseo, agentId);
     if (this.#work.stopped.aborted) return;
     const agent = paseo.agents.ref(agentId);
     const id = pending.kind === "resume" ? pending.delivery.messageId : pending.messageId;
-    this.#cancellations.record(agent, id, turnId, reason);
-    await this.#work.run(agentId, () => this.#cancellations.apply(agent));
+    this.#compactor.cancellations.record(agent, id, turnId, reason);
+    await this.#work.run(agentId, () => this.#compactor.cancellations.apply(agent));
   }
 
   watch(paseo: PaseoApi, agentId: string, delayMs = 1000): void {
-    if (this.#work.stopped.aborted || this.#checks.has(agentId)) return;
-    const check: Check = { errors: 0 };
+    if (this.#work.stopped.aborted) return;
+    const existing = this.#checks.get(agentId);
+    // Keep normal polling and the grace period for late turn ends intact.
+    // A notification retry must never hold up a new action or a delivery receipt.
+    if (existing && !existing.waitingForAlert) return;
+    clearTimeout(existing?.timer);
+    const check: Check = { errors: 0, waitingForAlert: false };
     this.#checks.set(agentId, check);
     const tick = async () => {
       if (this.#work.stopped.aborted) return;
+      check.waitingForAlert = false;
       const agent = paseo.agents.ref(agentId);
-      let delay: number | undefined;
-      try {
-        delay = await this.#work.run(agentId, () => this.#reconcile(paseo, agent, check));
-        check.errors = 0;
-      } catch (error) {
-        this.#report(error);
-        if (++check.errors < 3) delay = 3000;
-        else
-          delay = await alertUser(
+      const next = await this.#work.run(agentId, async () => {
+        try {
+          const delay = await this.#reconcile(paseo, agent, check);
+          check.errors = 0;
+          return delay;
+        } catch (error) {
+          this.#report(error);
+          if (++check.errors < 3) return 3000;
+          // Serialize the warning too. Otherwise it can outlive a later confirmation.
+          return alertUser(
             agent,
             this.#notifications,
             "check-failed",
@@ -102,9 +111,15 @@ export class ActionRecovery {
             this.#report(error);
             return undefined;
           });
+        }
+      });
+      if (next === undefined || this.#work.stopped.aborted) {
+        this.#checks.delete(agentId);
+        return;
       }
-      if (delay === undefined || this.#work.stopped.aborted) this.#checks.delete(agentId);
-      else check.timer = setTimeout(tick, delay);
+      check.waitingForAlert = typeof next !== "number";
+      const delay = typeof next === "number" ? next : Math.max(0, next.retryAt - Date.now());
+      check.timer = setTimeout(tick, delay);
     };
     check.timer = setTimeout(tick, delayMs);
   }
@@ -113,18 +128,18 @@ export class ActionRecovery {
     paseo: PaseoApi,
     agent: PaseoAgentHandle,
     check: Check,
-  ): Promise<number | undefined> {
+  ): Promise<number | AlertRetry | undefined> {
     await agent.refresh();
     if (this.#work.stopped.aborted || agent.archivedAt) return;
-    if (this.#cancellations.has(agent.id)) {
-      await this.#cancellations.apply(agent);
+    if (this.#compactor.cancellations.has(agent.id)) {
+      await this.#compactor.cancellations.apply(agent);
       return 1000;
     }
     if (readTransfer(agent.metadata))
       return checkTransfer(paseo, agent, this.#notifications, this.#work.stopped);
     const pending = readPending(agent.metadata);
     if (!pending) return retryAlert(agent, this.#notifications);
-    if (this.#finishing(agent.id)) return 5000;
+    if (this.#compactor.isFinishing(agent.id)) return 5000;
     if ("turnId" in pending) {
       // Only a successful turn-end event can authorize an interrupting command or a handoff.
       if (agent.activeTurn?.turnId === pending.turnId) return 10000;
@@ -132,11 +147,12 @@ export class ActionRecovery {
         check.idleCommand = pending.turnId;
         return 5000;
       }
+      if (pending.kind === "handoff") this.#handoffs.unwatch(agent.id);
       return alertUser(
         agent,
         this.#notifications,
         pending.turnId,
-        "Paseo missed the end of the requesting turn. The action was canceled.",
+        "Paseo lost track of the request before it started. The action was canceled.",
         pendingMetadata(null),
       );
     }
@@ -144,7 +160,7 @@ export class ActionRecovery {
       const result = await checkContinuation(
         agent,
         pending,
-        () => !this.#work.stopped.aborted && !this.#cancellations.has(agent.id),
+        () => !this.#work.stopped.aborted && !this.#compactor.cancellations.has(agent.id),
       );
       if (result === "confirmed") return;
       if (result === "waiting") return agent.activeTurn && pending.delivery.accepted ? 5000 : 1500;
@@ -195,11 +211,11 @@ export class ActionRecovery {
       return 5000;
     }
     const text = await resumeText(agent, pending);
-    if (!this.#work.stopped.aborted && !this.#cancellations.has(agent.id))
+    if (!this.#work.stopped.aborted && !this.#compactor.cancellations.has(agent.id))
       await queueContinuation(
         agent,
         text,
-        () => !this.#work.stopped.aborted && !this.#cancellations.has(agent.id),
+        () => !this.#work.stopped.aborted && !this.#compactor.cancellations.has(agent.id),
       );
     return 1500;
   }

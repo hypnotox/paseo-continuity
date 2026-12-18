@@ -146,7 +146,7 @@ export class HandoffCoordinator {
           signal,
         );
       } finally {
-        if (!confirmed) this.#unwatch(agent.id);
+        if (!confirmed) this.unwatch(agent.id);
       }
       if (!confirmed) {
         return refusal(
@@ -174,7 +174,7 @@ export class HandoffCoordinator {
     return this.#work.run(agent.id, async () => {
       const settled = await settleTurnAction(agent, "handoff", turnId, outcome);
       if (settled === undefined) return;
-      this.#unwatch(agent.id);
+      this.unwatch(agent.id);
       if ("stopped" in settled) return;
       if ("cancellation" in settled) return this.#notify(agent, settled.cancellation);
       const { action } = settled;
@@ -279,14 +279,14 @@ export class HandoffCoordinator {
   /** Watches the queue while a handoff is pending, so a queued message cancels it ahead of delivery. */
   #watch(context: HandoffContext, turnId: string): void {
     const { agent } = context;
-    this.#unwatch(agent.id);
+    this.unwatch(agent.id);
     const unwatch = agent.queue.subscribe(
       (state) => {
         if (!hasWaitingMessage(state.items)) return;
         this.#work
           .run(agent.id, async () => {
             if (!(await matchesTurnAction(agent, "handoff", turnId))) return;
-            this.#unwatch(agent.id);
+            this.unwatch(agent.id);
             await this.#notify(agent, { reason: "messages" });
           })
           .catch(this.#report);
@@ -296,7 +296,8 @@ export class HandoffCoordinator {
     this.#watches.set(agent.id, unwatch);
   }
 
-  #unwatch(agentId: string): void {
+  /** Release the queue subscription after settlement or recovery of an abandoned request. */
+  unwatch(agentId: string): void {
     this.#watches.get(agentId)?.();
     this.#watches.delete(agentId);
   }

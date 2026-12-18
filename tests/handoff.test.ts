@@ -1,7 +1,8 @@
 import type { PluginHookAgent } from "@getpaseo/plugin/server";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { AgentWork } from "../server/agent-work.ts";
+import { CompactionCancellations } from "../server/cancellations.ts";
 import {
   type HandoffContext,
   HandoffCoordinator,
@@ -10,6 +11,7 @@ import {
   successorSpec,
 } from "../server/handoff.ts";
 import type { PaseoApi } from "../server/paseo-types.ts";
+import { ActionRecovery } from "../server/recovery.ts";
 import { isLiveSubagent } from "../server/subagents.ts";
 import { readTransfer } from "../server/transfer.ts";
 import { drain, fakeAgent, report, TURN } from "./fake-agent.ts";
@@ -227,6 +229,37 @@ describe("HandoffCoordinator.request", () => {
 });
 
 describe("HandoffCoordinator.settle", () => {
+  it("releases the queue watcher when recovery abandons a missed turn", async () => {
+    const world = fakeWorld();
+    const agent = world.context.agent;
+    const work = new AgentWork();
+    const handoffs = new HandoffCoordinator(work, report, carry);
+    const recovery = new ActionRecovery(
+      work,
+      report,
+      { send: async () => ({ status: "sent", notificationId: "ok" }) },
+      { isFinishing: () => false, cancellations: new CompactionCancellations() },
+      handoffs,
+    );
+    await handoffs.request(world.context, "next", live());
+    world.endTurn();
+    vi.useFakeTimers();
+    try {
+      recovery.watch({ agents: { ref: () => agent } } as unknown as PaseoApi, agent.id);
+      await vi.advanceTimersByTimeAsync(15000);
+      expect(world.state.metadata["paseo-continuity"]).toBeUndefined();
+      expect(world.state.created).toEqual([]);
+      const refresh = vi.spyOn(agent, "refresh");
+      world.queues("later");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(refresh).not.toHaveBeenCalled();
+    } finally {
+      work.stop();
+      handoffs.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the original request visible through preparation until the kickoff is recorded", async () => {
     const world = fakeWorld();
     const coordinator = await requested(world);

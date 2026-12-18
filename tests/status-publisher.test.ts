@@ -145,7 +145,7 @@ describe("AgentFeed", () => {
     const seen: string[] = [];
     const subject = new AgentFeed([
       (update) =>
-        seen.push(update.kind === "remove" ? "removed " + update.agentId : update.agent.id),
+        seen.push(update.kind === "remove" ? `removed ${update.agentId}` : update.agent.id),
     ]);
     const starting = subject.start(paseo);
     emit({ kind: "remove", agentId: "gone" });

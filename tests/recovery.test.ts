@@ -19,7 +19,13 @@ function fixture() {
   }));
   const report = vi.fn();
   const live = vi.fn(() => false);
-  const monitor = new ActionRecovery(work, report, { send }, live, new CompactionCancellations());
+  const monitor = new ActionRecovery(
+    work,
+    report,
+    { send },
+    { isFinishing: live, cancellations: new CompactionCancellations() },
+    { unwatch: vi.fn() },
+  );
   const ref = agent as unknown as PaseoAgentHandle;
   const api = { agents: { ref: () => agent } } as unknown as PaseoApi;
   const observe = () => monitor.watch(api, agent.id);
@@ -357,6 +363,60 @@ describe("action recovery on an agent snapshot", () => {
     observe();
     await advance(120);
     expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it("observes a replacement action promptly even while a prior warning is rate-limited", async () => {
+    const { agent, ref, monitor, api, observe, advance, send, state } = fixture();
+    send.mockResolvedValueOnce({ status: "rate_limited" });
+    const attempts = vi.spyOn(agent, "send").mockRejectedValue(new Error("not admitted"));
+    await queueContinuation(ref, "first");
+    observe();
+    await advance(15);
+    expect(readIssue(agent.metadata)?.retryAt).toBeDefined();
+    attempts.mockRestore();
+    await queueContinuation(ref, "replacement");
+    const [queued] = state.queue;
+    state.queue = [];
+    state.timeline.push({
+      turnId: "replacement",
+      messageId: queued?.id ?? "",
+      text: "replacement",
+    });
+    monitor.watch(api, agent.id, 0);
+    await advance(3);
+    expect(readPending(agent.metadata)).toBeUndefined();
+    expect(readIssue(agent.metadata)).toBeUndefined();
+    await advance(90);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("serializes the final check warning with confirmation of the same receipt", async () => {
+    const { agent, ref, observe, advance, state, work, send } = fixture();
+    await queueContinuation(ref, "notes");
+    const [message] = state.queue;
+    state.queue = [];
+    const failed = vi.spyOn(agent.timeline, "refetch").mockRejectedValue(new Error("outage"));
+    let finish!: () => void;
+    const sending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    send.mockImplementationOnce(async () => {
+      await sending;
+      return { status: "sent", notificationId: "delayed" };
+    });
+    observe();
+    await advance(12);
+    expect(send).toHaveBeenCalledTimes(1);
+    failed.mockRestore();
+    state.timeline.push({ turnId: "confirmed", text: "notes", messageId: message?.id ?? "" });
+    const confirm = work.run(agent.id, () => pendingConflict(ref));
+    await advance(1);
+    finish();
+    await confirm;
+    await advance(1);
+    expect(readPending(agent.metadata)).toBeUndefined();
+    expect(readIssue(agent.metadata)).toBeUndefined();
   });
 
   it("cancels its timers on shutdown", async () => {

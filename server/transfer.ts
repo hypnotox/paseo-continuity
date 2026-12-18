@@ -1,7 +1,7 @@
 import type { PluginNotifications } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { deliver, deliverySchema, newDelivery } from "./delivery.ts";
-import { alertUser, clearIssue, retryAlert } from "./notifications.ts";
+import { type AlertRetry, alertUser, clearIssue, retryAlert } from "./notifications.ts";
 import type { JsonValue, PaseoAgentHandle, PaseoApi } from "./paseo-types.ts";
 import { pendingMetadata } from "./pending.ts";
 import { countLiveSubagents } from "./subagents.ts";
@@ -209,7 +209,7 @@ async function retire(
   notifications: PluginNotifications,
   marker: Retired,
   signal: AbortSignal,
-): Promise<number | undefined> {
+): Promise<number | AlertRetry | undefined> {
   const warn = (message: string) => alertUser(agent, notifications, marker.successorId, message);
   const reopened = () =>
     alertUser(
@@ -289,7 +289,7 @@ export async function checkTransfer(
   agent: PaseoAgentHandle,
   notifications: PluginNotifications,
   signal: AbortSignal,
-): Promise<number | undefined> {
+): Promise<number | AlertRetry | undefined> {
   const transfer = readTransfer(agent.metadata);
   if (!transfer || signal.aborted || agent.archivedAt) return;
   if (transfer.phase === "retired") return retire(paseo, agent, notifications, transfer, signal);
