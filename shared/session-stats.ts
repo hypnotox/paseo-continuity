@@ -253,10 +253,11 @@ export function compactNotation(counts: Counts): string {
   return `${counts.steps}t · ${counts.compactions}c · ${counts.handoffs}h`;
 }
 
-/** The pill's accessible label and tooltip, spelled out. */
-export function spelledOut(counts: Counts): string {
+/** The pill's accessible label and the dialog's plain text fallback. */
+export function spelledOut(counts: Counts, scope: "sinceInput" | "session" = "sinceInput"): string {
   const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
-  return `${plural(counts.steps, "turn")}, ${plural(counts.compactions, "compaction")}, ${plural(counts.handoffs, "handoff")} since the last input`;
+  const period = scope === "session" ? "in this session" : "since the last input";
+  return `${plural(counts.steps, "turn")}, ${plural(counts.compactions, "compaction")}, ${plural(counts.handoffs, "handoff")} ${period}`;
 }
 
 /** Once a session has activity worth displaying, a new input keeps the history accessible. */

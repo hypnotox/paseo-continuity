@@ -1,6 +1,34 @@
 import { describe, expect, it } from "vitest";
 import { historyPlot, nearestReading, positionAt, readingValue } from "../client/dialog/chart.ts";
+import { activityWarning, fallbackText } from "../client/dialog/status.ts";
 import type { HistoryRow } from "../shared/history.ts";
+
+describe("session status without a working graph", () => {
+  const view = {
+    sinceInput: { steps: 4, compactions: 1, handoffs: 0 },
+    session: { steps: 18, compactions: 3, handoffs: 1 },
+    problem: "Check the queue.",
+  };
+  it("keeps the problem and both sets of counts in the plain text fallback", () => {
+    const text = fallbackText(view, false);
+    expect(text).toContain(view.problem);
+    expect(text).toContain("4 turns, 1 compaction, 0 handoffs since");
+    expect(text).toContain("18 turns, 3 compactions, 1 handoff");
+    expect(fallbackText({ ...view, countsUnavailable: true }, false)).not.toContain("turns");
+  });
+  it("only advises reopening the dialog for streams that reopen with it", () => {
+    expect(activityWarning({ statsFailed: false, historyFailed: true, partial: false })).toMatch(
+      /reopen/i,
+    );
+    expect(activityWarning({ statsFailed: true, historyFailed: false, partial: false })).toMatch(
+      /reload/i,
+    );
+    expect(fallbackText(view, true)).toMatch(/reload/i);
+    expect(
+      activityWarning({ statsFailed: false, historyFailed: false, partial: false }),
+    ).toBeUndefined();
+  });
+});
 
 describe("session plot", () => {
   it("uses observation time, keeps every reading, and collapses duplicate markers", () => {

@@ -3,6 +3,7 @@ import type { Counts, StatsView } from "../../shared/session-stats.ts";
 import { historyPlot } from "./chart.ts";
 import { drawPlot, indexAt } from "./draw.ts";
 import type { Colors, DialogMessage } from "./messages.ts";
+import { activityWarning } from "./status.ts";
 
 function element(id: string) {
   const node = document.getElementById(id);
@@ -44,7 +45,7 @@ const levels = {
 
 let stats: StatsView | undefined;
 let colors: Colors | undefined;
-let connected = true;
+let statsFailed = false;
 let historyFailed = false;
 let loaded = false;
 let partial = false;
@@ -121,14 +122,7 @@ function render() {
   element("legend").hidden = chart.hidden || !plot.markers.length;
   element("compactKey").hidden = !plot.markers.some((row) => row[1] === "compaction");
   element("handoffKey").hidden = !plot.markers.some((row) => row[1] === "handoff");
-  text(
-    "warning",
-    !connected || historyFailed
-      ? "Updates paused. Reopen session activity to reconnect."
-      : partial
-        ? "Some earlier readings are unavailable."
-        : undefined,
-  );
+  text("warning", activityWarning({ statsFailed, historyFailed, partial }));
   draw();
 }
 
@@ -187,7 +181,7 @@ window.addEventListener("message", (event: MessageEvent<DialogMessage>) => {
   if (msg.kind === "stats") {
     stats = msg.view;
     colors = msg.colors;
-    connected = msg.connected;
+    statsFailed = msg.statsFailed;
     for (const [key, value] of Object.entries(colors))
       document.documentElement.style.setProperty(`--${key}`, value);
   } else if (msg.kind === "history") {

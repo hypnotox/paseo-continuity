@@ -4,8 +4,8 @@ import {
   HtmlFrame,
   type HtmlFrameHandle,
   Icon,
-  Markdown,
   Modal,
+  StreamedText,
 } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -16,6 +16,7 @@ import {
 } from "../shared/session-stats.ts";
 import { sessionHistorySubscription, sessionStatsSubscription } from "../shared/stats-contract.ts";
 import type { Colors, DialogMessage } from "./dialog/messages.ts";
+import { fallbackText } from "./dialog/status.ts";
 import { dialogHtml } from "./dialog/template.ts";
 
 type Send = (message: DialogMessage) => void;
@@ -34,24 +35,21 @@ interface DetailsProps {
   agentId: string;
   view: StatsView;
   colors: Colors;
-  connected: boolean;
+  statsFailed: boolean;
   onClose(): void;
 }
 
-function Details({ agentId, view, colors, connected, onClose }: DetailsProps) {
+function Details({ agentId, view, colors, statsFailed, onClose }: DetailsProps) {
   const frame = useRef<HtmlFrameHandle>(null);
   const [ready, setReady] = useState(0);
   const [failed, setFailed] = useState(false);
   const [height, setHeight] = useState(470);
   const send = useCallback<Send>((message) => frame.current?.postMessage(message), []);
   useEffect(() => {
-    if (ready) send({ kind: "stats", view, colors, connected });
-  }, [ready, view, colors, connected, send]);
+    if (ready) send({ kind: "stats", view, colors, statsFailed });
+  }, [ready, view, colors, statsFailed, send]);
 
-  if (failed)
-    return (
-      <Markdown>Session activity could not load. Close and reopen the dialog to retry.</Markdown>
-    );
+  if (failed) return <StreamedText phase="complete" text={fallbackText(view, statsFailed)} />;
   return (
     <>
       <HtmlFrame
@@ -104,7 +102,7 @@ function AgentPill({ agentId, theme }: PluginComposerPillItemProps) {
               agentId={agentId}
               view={view}
               colors={theme.colors}
-              connected={stats.status === "live"}
+              statsFailed={stats.status === "error" || stats.status === "closed"}
               onClose={() => setOpen(false)}
             />
           )}
