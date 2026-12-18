@@ -21,7 +21,7 @@ paths:
 
 # Paseo plugin
 
-The repository root is a Paseo plugin (`paseo-plugin.json`, `index.server.ts`, and `index.client.tsx`) compiled directly by Paseo; it requires Paseo 0.20.3 or newer for composer pill items and the timeline's message projection the turn counter reads. Architecture and rationale live in [actions in one Paseo plugin, sensing per harness](../decisions/actions-in-paseo-sensing-per-harness.md) and [turn-end actions through Paseo's queue](../decisions/turn-end-actions-through-paseo-queue.md).
+The repository root is a Paseo plugin (`paseo-plugin.json`, `index.server.ts`, and `index.client.tsx`) compiled directly by Paseo; it requires Paseo 0.20.3 or newer for composer pill items and the timeline's message projection the turn counter reads. Architecture and rationale live in [actions in one Paseo plugin, sensing per harness](../decisions/actions-in-paseo-sensing-per-harness.md) and [continuing work after compaction and handoff](../decisions/continuation-after-turn-end.md).
 
 ## Bundler constraints
 

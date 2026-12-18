@@ -21,7 +21,7 @@ Agents in long sessions on Claude Code, Antigravity, OpenCode, Codex, and omp ne
 
 The user agreed this split after the probes.
 
-**One Paseo plugin performs the actions.** It provides `compact_session` and `handoff_session` to every agent and adds cross-harness guidance through `appendSystemPrompt`. Writing the actions once against Paseo gives all five harnesses the same tools and wording; the harness differences that remain (how each handles `/compact`) are handled inside the plugin.
+**One Paseo plugin performs the actions.** It provides `compact_session` and `handoff_session` to every agent and adds cross-harness guidance through `appendSystemPrompt`. The plugin keeps the same tool names across harnesses and adapts the compaction parameters, wording and execution to each harness's capabilities.
 
 **Each harness gets a small sensing integration.** Claude Code and Antigravity get harness plugins, Codex gets user-level hooks (because Codex ties a plugin's hook trust to a hash of the whole plugin directory and would ask the user to review again after every update, while a user-level hook's trust covers its definition), OpenCode gets a server plugin, and omp gets an in-process extension. Integrations that persist injected text in history emit one line only when the pressure level changes; omp's `context` hook injects transiently per request without storing to history, so it emits on every call while pressure is elevated (`medium`, `high`, or `critical`) and stays silent at `low`.
 
@@ -38,7 +38,7 @@ The user agreed this split after the probes.
 
 ## Related decisions
 
-- [Turn-end actions through Paseo's message queue](turn-end-actions-through-paseo-queue.md) governs how the plugin carries out the actions.
+- [Continuing work after compaction and handoff](continuation-after-turn-end.md) governs how the plugin carries out the actions.
 
 ## Material alternatives
 
