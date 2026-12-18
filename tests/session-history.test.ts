@@ -1,5 +1,5 @@
 import { watch } from "node:fs";
-import { appendFile, mkdir, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -79,6 +79,49 @@ describe("session history", () => {
     await vi.waitFor(() => expect(rows().at(-1)).toEqual([11, 14, 100, "low"]));
     expect(rows()).toHaveLength(3);
   });
+
+  it.each(["removed", "truncated", "replaced"])(
+    "refreshes an open session when its current history file is %s",
+    async (change) => {
+      await mkdir(directory, { recursive: true });
+      const current = `${change}.jsonl`;
+      const file = path.join(directory, current);
+      await writeFile(path.join(directory, "prior.jsonl"), '[1,20,100,"low"]\n');
+      await writeFile(file, '[3,20,100,"low"]\n[4,75,100,"high"]\n');
+      const { batches, ready, report } = follow({
+        previous: [{ fileName: "prior.jsonl", until: 2 }],
+        current,
+      });
+      await ready();
+      const visible = () =>
+        batches.slice(batches.findLastIndex((batch) => batch.reset)).flatMap((batch) => batch.rows);
+      const carried = [
+        [1, 20, 100, "low"],
+        [2, "handoff"],
+      ];
+      expect(visible()).toHaveLength(4);
+      if (change === "replaced") {
+        const newFile = `${file}.new`;
+        await writeFile(newFile, '[5,20,100,"low"]\n[6,34,100,"low"]\n[7,49,100,"low"]\n');
+        await rename(newFile, file);
+        await vi.waitFor(() =>
+          expect(visible()).toEqual([
+            ...carried,
+            [5, 20, 100, "low"],
+            [6, 34, 100, "low"],
+            [7, 49, 100, "low"],
+          ]),
+        );
+      } else {
+        if (change === "removed") await rm(file);
+        else await writeFile(file, "");
+        await vi.waitFor(() => expect(visible()).toEqual(carried));
+      }
+      await appendFile(file, '[8,90,100,"critical"]\n');
+      await vi.waitFor(() => expect(visible().at(-1)).toEqual([8, 90, 100, "critical"]));
+      expect(report).not.toHaveBeenCalled();
+    },
+  );
 
   it("sends a long history at full resolution in bounded batches", async () => {
     await mkdir(directory, { recursive: true });

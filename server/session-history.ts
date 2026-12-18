@@ -13,12 +13,21 @@ function parseLine(text: string): HistoryRow | undefined {
   }
 }
 
+interface Position {
+  identity: string;
+  size: number;
+  offset: number;
+}
+
 /** Read complete lines only. The next append can finish a partial final line. */
-async function readRows(file: string, offset: number) {
+async function readRows(file: string, from?: Position) {
   const handle = await open(file, "r");
   try {
-    const { size } = await handle.stat();
-    const length = Math.max(0, size - offset);
+    const { size, dev, ino, birthtimeMs } = await handle.stat();
+    const identity = `${dev}/${ino}/${birthtimeMs}`;
+    const replaced = from && (from.identity !== identity || size < from.size);
+    const offset = from && !replaced ? from.offset : 0;
+    const length = size - offset;
     const data = Buffer.alloc(length);
     let read = 0;
     while (read < length) {
@@ -28,14 +37,14 @@ async function readRows(file: string, offset: number) {
     }
     const end = data.lastIndexOf(10) + 1;
     const lines = end ? data.toString("utf8", 0, end - 1).split("\n") : [];
-    return { offset: offset + end, lines };
+    return { position: { identity, size, offset: offset + end }, lines, replaced };
   } finally {
     await handle.close();
   }
 }
 
 /**
- * One subscription watches the current file while reading earlier segments once.
+ * Earlier segments are read once per stream, including when a file reset restarts it.
  * Watch before the first read so an append during loading schedules another pass.
  */
 export function followHistory(
@@ -48,9 +57,8 @@ export function followHistory(
   let closed = false;
   let dirty = true;
   let running = false;
-  let offset = 0;
+  let position: Position | undefined;
   let partial = false;
-  let reset = true;
   let published: { done: boolean; partial: boolean } | undefined;
   let rows: HistoryRow[] = [];
 
@@ -67,54 +75,62 @@ export function followHistory(
   const flush = async (done: boolean) => {
     // A create and a write can both wake the watcher for the same append.
     if (closed || (published?.done && published.partial === partial && !rows.length)) return;
-    await push({ rows, reset, partial, done });
+    await push({ rows, reset: !published, partial, done });
     published = { done, partial };
-    reset = false;
     rows = [];
   };
-  const read = async (name: string, until?: number) => {
-    const result = await readRows(path.join(dir, name), until === undefined ? offset : 0).catch(
-      (error: NodeJS.ErrnoException) => {
-        if (error.code !== "ENOENT" || until !== undefined) partial = true;
-      },
-    );
-    if (!result) return;
-    for (const line of result.lines) {
+  const append = async (lines: string[], until?: number) => {
+    for (const line of lines) {
       if (closed) return;
       const row = parseLine(line);
       if (!row) partial = true;
       else if (until === undefined || row[0] <= until) rows.push(row);
       if (rows.length >= 512) await flush(false);
     }
-    if (until === undefined) offset = result.offset;
+  };
+
+  const readPredecessors = async () => {
+    for (const { fileName, until } of source.previous) {
+      if (closed) return;
+      const result = fileName && (await readRows(path.join(dir, fileName)).catch(() => undefined));
+      if (result) await append(result.lines, until);
+      else partial = true;
+      rows.push([until, "handoff"]);
+      if (rows.length >= 512) await flush(false);
+    }
   };
 
   const drain = async () => {
     if (running || closed) return;
     running = true;
     try {
-      if (reset) {
-        if (source.current) {
-          await mkdir(dir, { recursive: true });
-          if (closed) return;
-          watcher = watch(dir, (_event, name) => {
-            if (name !== null && name !== source.current) return;
-            dirty = true;
-            drain().catch(fail);
-          });
-          watcher.on("error", fail);
-        }
-        for (const { fileName, until } of source.previous) {
-          if (closed) return;
-          if (fileName) await read(fileName, until);
-          else partial = true;
-          rows.push([until, "handoff"]);
-          if (rows.length >= 512) await flush(false);
-        }
+      if (!watcher && source.current) {
+        await mkdir(dir, { recursive: true });
+        if (closed) return;
+        watcher = watch(dir, (_event, name) => {
+          if (name !== null && name !== source.current) return;
+          dirty = true;
+          drain().catch(fail);
+        });
+        watcher.on("error", fail);
       }
       while (dirty && !closed) {
         dirty = false;
-        if (source.current) await read(source.current);
+        const current =
+          source.current &&
+          (await readRows(path.join(dir, source.current), position).catch(
+            (error: NodeJS.ErrnoException) => {
+              if (error.code !== "ENOENT") throw error;
+            },
+          ));
+        // A cache clear or replacement invalidates the offset and all current rows in the client.
+        if (position && (!current || current.replaced)) {
+          published = undefined;
+          partial = false;
+        }
+        if (!published) await readPredecessors();
+        if (current) await append(current.lines);
+        position = current ? current.position : undefined;
         await flush(true);
       }
     } finally {
