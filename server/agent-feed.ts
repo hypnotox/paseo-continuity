@@ -5,8 +5,8 @@ type Listener = (update: PaseoAgentUpdate) => void;
 /**
  * One subscription to Paseo's agent updates, shared by everything that
  * follows agents. Only hooks and handlers receive the Paseo API, so the first
- * of them starts the feed; listeners then see every known agent as an upsert,
- * followed by each update.
+ * of them starts the feed. A live update supersedes the corresponding
+ * initial snapshot, even when it arrives during the first page.
  */
 export class AgentFeed {
   readonly #listeners: readonly Listener[];
@@ -30,23 +30,22 @@ export class AgentFeed {
   }
 
   async #subscribe(paseo: PaseoApi): Promise<void> {
-    // A subscription keeps live updates flowing even as we page through the initial agents.
-    const options = { includeBackground: true };
-    const first = await paseo.agents.list({ ...options, subscribe: {} });
-    if (this.#stopped) {
-      void first.subscription.release().catch(() => {});
-      return;
-    }
+    // The SDK can emit an update before list resolves, even for the first page.
     let seen: Set<string> | undefined = new Set();
     const unsubscribe = paseo.agents.subscribe((update) => {
       seen?.add(update.kind === "remove" ? update.agentId : update.agent.id);
       this.#emit(update);
     });
-    this.#release = () => {
-      unsubscribe();
-      void first.subscription.release().catch(() => {});
-    };
+    this.#release = unsubscribe;
     try {
+      const options = { includeBackground: true };
+      const first = await paseo.agents.list({ ...options, subscribe: {} });
+      const release = () => void first.subscription.release().catch(() => {});
+      if (this.#stopped) return release();
+      this.#release = () => {
+        unsubscribe();
+        release();
+      };
       let { entries, pageInfo } = first;
       while (!this.#stopped) {
         for (const { agent } of entries) {

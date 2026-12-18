@@ -140,6 +140,21 @@ describe("StatusPublisher", () => {
 });
 
 describe("AgentFeed", () => {
+  it("listens while the first snapshot is in flight and skips entries it supersedes", async () => {
+    const { paseo, emit } = fakePaseo([snapshot("gone", 10), snapshot("alive", 20)]);
+    const seen: string[] = [];
+    const subject = new AgentFeed([
+      (update) =>
+        seen.push(update.kind === "remove" ? "removed " + update.agentId : update.agent.id),
+    ]);
+    const starting = subject.start(paseo);
+    emit({ kind: "remove", agentId: "gone" });
+    emit({ kind: "upsert", agent: snapshot("pending", 5) });
+    await starting;
+    expect(seen).toEqual(["removed gone", "pending", "alive"]);
+    subject.stop();
+  });
+
   it("replays known agents, forwards updates once started, and stops forwarding on stop", async () => {
     const { paseo, emit } = fakePaseo([snapshot("a", 10)]);
     const seen: string[] = [];
@@ -232,6 +247,8 @@ describe("AgentFeed", () => {
     const subject = new AgentFeed([(update) => seen.push(update.kind)]);
 
     await expect(subject.start(paseo)).rejects.toThrow("daemon starting");
+    emit({ kind: "remove", agentId: "gone" });
+    expect(seen).toEqual([]);
     await subject.start(paseo);
     emit({ kind: "remove", agentId: "a" });
     expect(attempts).toBe(2);
