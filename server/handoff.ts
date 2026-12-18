@@ -20,13 +20,13 @@ import { countLiveSubagents } from "./subagents.ts";
 import { beginTransfer } from "./transfer.ts";
 import {
   beginTurnAction,
-  clearTurnAction,
   hasWaitingMessage,
   lookAfterTurn,
+  matchesTurnAction,
   quietOrCancellation,
   recordTurnAction,
   refusal,
-  sendOwn,
+  sendCancellation,
   settleTurnAction,
   type TurnActionAgent,
 } from "./turn-action.ts";
@@ -199,6 +199,7 @@ export class HandoffCoordinator {
   ): Promise<void> {
     const { agent } = context;
     const notQuiet = await quietOrCancellation(agent, turnId, userMessageAt, context.pause);
+    if (this.#work.stopped.aborted) return;
     if (notQuiet !== undefined) return this.#notify(agent, notQuiet);
     let successor: Successor;
     try {
@@ -214,6 +215,7 @@ export class HandoffCoordinator {
         this.#report(error);
         return {};
       });
+      if (this.#work.stopped.aborted) return;
       successor = await context.createSuccessor(successorSpec(context.origin, snapshot, carried));
     } catch (error) {
       return this.#notify(agent, { reason: "failed", error: describe(error) });
@@ -230,6 +232,10 @@ export class HandoffCoordinator {
       return this.#notify(agent, { reason: "failed", error: describe(error) });
     }
     if (!(await this.#stillQuiet(agent, successor, turnId, userMessageAt))) return;
+    if (this.#work.stopped.aborted) {
+      await successor.archive().catch(this.#report);
+      return;
+    }
     // From here even a lost reply may mean a running successor. Recovery owns
     // its original ID, the kickoff receipt and retirement of the old agent.
     const recorded = await beginTransfer(
@@ -279,7 +285,7 @@ export class HandoffCoordinator {
         if (!hasWaitingMessage(state.items)) return;
         this.#work
           .run(agent.id, async () => {
-            if ((await clearTurnAction(agent, "handoff", turnId)) === undefined) return;
+            if (!(await matchesTurnAction(agent, "handoff", turnId))) return;
             this.#unwatch(agent.id);
             await this.#notify(agent, { reason: "messages" });
           })
@@ -296,7 +302,7 @@ export class HandoffCoordinator {
   }
 
   #notify(agent: HandoffAgent, cancellation: HandoffCancellation): Promise<void> {
-    return sendOwn(agent, handoffCanceled(cancellation), "notice");
+    return sendCancellation(agent, handoffCanceled(cancellation));
   }
 }
 

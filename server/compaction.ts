@@ -8,14 +8,14 @@ import type { CompactionCancellations } from "./cancellations.ts";
 import { queueContinuation } from "./continuation.ts";
 import { type DeliveryAgent, findUserMessage } from "./delivery.ts";
 import type { PaseoAgentHandle } from "./paseo-types.ts";
-import { OWN_MESSAGE_PREFIX, pendingConflict, pendingMetadata, readPending } from "./pending.ts";
+import { OWN_MESSAGE_PREFIX, pendingMetadata, readPending } from "./pending.ts";
 import {
   type CompactInput,
   compactCommand,
   compactsOutOfBand,
   dropsCompactionInstructions,
 } from "./providers.ts";
-import { refusal } from "./turn-action.ts";
+import { pendingConflict, refusal } from "./turn-action.ts";
 
 /** The parts of Paseo's agent handle that compaction uses; tests substitute it. */
 export type CompactionAgent = DeliveryAgent &

@@ -1,13 +1,6 @@
 import { z } from "zod";
-import {
-  type DeliveryAgent,
-  deliverySchema,
-  findUserMessage,
-  OWN_MESSAGE_PREFIX,
-} from "./delivery.ts";
-import { clearIssue } from "./notifications.ts";
+import { deliverySchema, OWN_MESSAGE_PREFIX } from "./delivery.ts";
 import type { JsonValue, PaseoAgentHandle, PaseoAgentQueueItem } from "./paseo-types.ts";
-import { readTransfer } from "./transfer.ts";
 
 /** The metadata key under which the plugin records an agent's pending action. */
 const PENDING_KEY = "paseo-continuity";
@@ -92,40 +85,4 @@ type PendingAgent = Pick<PaseoAgentHandle, "activeTurn">;
 
 export function isLive(agent: PendingAgent, pending: PendingAction): boolean {
   return !("turnId" in pending) || agent.activeTurn?.turnId === pending.turnId;
-}
-
-const NOUNS: Readonly<Record<PendingAction["kind"], string>> = {
-  compact: "compaction",
-  compacting: "compaction",
-  resume: "continuation",
-  "compact-after-turn": "compaction",
-  handoff: "handoff",
-};
-
-/**
- * The refusal for a new request while another action is live, or undefined
- * when the agent may record one. Each agent has one pending action at a time.
- */
-export async function pendingConflict(
-  agent: Pick<DeliveryAgent, "queue" | "timeline" | "activeTurn"> &
-    Pick<PaseoAgentHandle, "metadata" | "setMetadata">,
-): Promise<string | undefined> {
-  const transfer = readTransfer(agent.metadata);
-  if (transfer)
-    return `A handoff to agent ${transfer.successorId} is already recorded. Leave the prior task to the successor.`;
-  const existing = readPending(agent.metadata);
-  if (existing === undefined || !isLive(agent, existing)) return undefined;
-  // omp can dispatch before its send returns. Do not release the slot until the final write.
-  if (existing.kind === "resume" && existing.delivery.accepted) {
-    const { messageId, startedAt } = existing.delivery;
-    const queue = await agent.queue.list();
-    if (
-      !queue.items.some((item) => item.id === messageId) &&
-      (await findUserMessage(agent.timeline, messageId, startedAt))
-    ) {
-      await agent.setMetadata({ ...pendingMetadata(null), ...clearIssue });
-      return undefined;
-    }
-  }
-  return `A ${NOUNS[existing.kind]} is already pending. End your turn to let it run.`;
 }

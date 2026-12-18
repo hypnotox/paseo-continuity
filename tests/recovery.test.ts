@@ -4,8 +4,9 @@ import { CompactionCancellations } from "../server/cancellations.ts";
 import { queueContinuation } from "../server/continuation.ts";
 import { readIssue } from "../server/notifications.ts";
 import type { PaseoAgentHandle, PaseoApi } from "../server/paseo-types.ts";
-import { pendingConflict, pendingMetadata, readPending } from "../server/pending.ts";
+import { pendingMetadata, readPending } from "../server/pending.ts";
 import { ActionRecovery } from "../server/recovery.ts";
+import { pendingConflict } from "../server/turn-action.ts";
 import { fakeAgent } from "./fake-agent.ts";
 
 function fixture() {

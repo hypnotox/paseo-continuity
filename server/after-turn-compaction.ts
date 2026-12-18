@@ -23,7 +23,7 @@ import {
   quietOrCancellation,
   recordTurnAction,
   refusal,
-  sendOwn,
+  sendCancellation,
   settleTurnAction,
   type TurnActionAgent,
 } from "./turn-action.ts";
@@ -133,6 +133,14 @@ export class AfterTurnCompactor {
       if ((agent.current()?.lastUserMessageAt ?? null) !== action.userMessageAt) {
         return this.#notify(agent, { reason: "messages" });
       }
+      const notQuiet = await quietOrCancellation(
+        agent,
+        action.turnId,
+        action.userMessageAt,
+        context.pause,
+      );
+      if (this.#work.stopped.aborted) return;
+      if (notQuiet) return this.#notify(agent, notQuiet);
       // Before separate resume notes, only Codex carried its unused instructions forward.
       const request = {
         ...action,
@@ -181,7 +189,6 @@ export class AfterTurnCompactor {
         (await lookAfterTurn(agent, action.turnId, action.userMessageAt)) !== "quiet" ||
         this.#work.stopped.aborted
       ) {
-        await agent.setMetadata(pendingMetadata(null));
         if (!this.#work.stopped.aborted) await this.#notify(agent, { reason: "messages" });
         return false;
       }
@@ -193,7 +200,6 @@ export class AfterTurnCompactor {
     } catch (error) {
       // A lost reply need not mean the command failed.
       if (await findUserMessage(agent.timeline, messageId, Date.now())) return true;
-      await agent.setMetadata(pendingMetadata(null));
       await this.#notify(agent, { reason: "failed", error: describe(error) });
       return false;
     }
@@ -214,11 +220,9 @@ export class AfterTurnCompactor {
     const ended = new Promise<void>((resolve) => {
       compactionEnded = resolve;
     });
-    let sent = false;
     let recovering = false;
     // Observe the hold before an intervening user prompt can release the queue.
     const unwatch = this.#work.watchTurnEnds(agent.id, (end) => {
-      if (!sent) return;
       if (end.outcome.kind === "canceled") {
         this.cancellations.record(
           agent,
@@ -232,23 +236,13 @@ export class AfterTurnCompactor {
       }
       if (isOutOfBandTurn(end.turnId)) compactionEnded();
     });
-    const notQuiet = await quietOrCancellation(
-      agent,
-      action.turnId,
-      action.userMessageAt,
-      context.pause,
-    );
-    // A plugin that stopped meanwhile could not send the continue message after compaction.
-    if (notQuiet !== undefined || this.#work.stopped.aborted) {
-      unwatch();
-      if (notQuiet !== undefined) await this.#notify(agent, notQuiet);
-      return undefined;
+    let started = false;
+    try {
+      started = await this.#sendCompact(context, action, messageId);
+    } finally {
+      if (!started) unwatch();
     }
-    sent = true;
-    if (!(await this.#sendCompact(context, action, messageId))) {
-      unwatch();
-      return undefined;
-    }
+    if (!started) return undefined;
     return async () => {
       const done = new AbortController();
       const { stopped } = this.#work;
@@ -298,16 +292,6 @@ export class AfterTurnCompactor {
     action: Request,
   ): Promise<(() => Promise<void>) | undefined> {
     const { agent } = context;
-    const notQuiet = await quietOrCancellation(
-      agent,
-      action.turnId,
-      action.userMessageAt,
-      context.pause,
-    );
-    if (notQuiet !== undefined || this.#work.stopped.aborted) {
-      if (notQuiet !== undefined) await this.#notify(agent, notQuiet);
-      return undefined;
-    }
     if (!(await this.#sendCompact(context, action, compactId()))) return undefined;
     return async () => {
       if (this.#work.stopped.aborted) return;
@@ -316,7 +300,7 @@ export class AfterTurnCompactor {
   }
 
   #notify(agent: TurnActionAgent, cancellation: TurnActionCancellation): Promise<void> {
-    return sendOwn(agent, compactionCanceled(cancellation), "notice");
+    return sendCancellation(agent, compactionCanceled(cancellation));
   }
 }
 

@@ -445,7 +445,7 @@ describe("AfterTurnCompactor.settle (Codex)", () => {
     expect(codex.state.metadata[PENDING]).toBeUndefined();
   });
 
-  it("sends nothing when the plugin stops while waiting for a quiet agent", async () => {
+  it("preserves the request for a warning if the plugin stops while waiting for quiet", async () => {
     const codex = fakeCodex();
     await requested(codex);
     codex.state.activeTurn = null;
@@ -458,6 +458,10 @@ describe("AfterTurnCompactor.settle (Codex)", () => {
     };
     await codex.compactor.settle(context, TURN, completed);
     expect(codex.texts()).toEqual([]);
+    expect(codex.state.metadata[PENDING]).toMatchObject({
+      kind: "compact-after-turn",
+      turnId: TURN,
+    });
   });
 
   it("sends nothing more when the plugin stops during compaction", async () => {
@@ -473,6 +477,24 @@ describe("AfterTurnCompactor.settle (Codex)", () => {
       kind: "compacting",
       afterCompactMessage: "resume tests",
     });
+  });
+
+  it("releases the Codex turn listener if startup and reconciliation both fail", async () => {
+    const codex = fakeCodex();
+    await requested(codex);
+    codex.endTurn();
+    codex.agent.send = async () => {
+      throw new Error("send failed");
+    };
+    codex.agent.timeline.refetch = async () => {
+      throw new Error("read failed");
+    };
+    await expect(codex.compactor.settle(codex.context, TURN, completed)).rejects.toThrow(
+      "read failed",
+    );
+    codex.turnEnds("unrelated", { kind: "canceled", reason: "stop" });
+    await drain();
+    expect(codex.state.metadata[PENDING]).toMatchObject({ kind: "compacting" });
   });
 
   it("keeps an entry whose turn still runs and clears a stale one with a notice", async () => {

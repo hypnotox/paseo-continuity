@@ -89,7 +89,7 @@ Because Paseo runs `/compact` out of band on Codex and `omp` (`server/providers.
 
 ## Turn actions and coordination
 
-- `server/turn-action.ts` shares turn-end steps between handoff and after-turn compaction: recording and re-reading pending state, claiming at turn end, quiet checks, and queueing plugin notices.
+- `server/turn-action.ts` checks the requesting turn and waits for quiet under the per-agent lock. Leave the request in metadata during preparation. Replace it in one write when recording the native command or the successor. A restart during preparation can then warn about the abandoned request without replaying it. Creation and the metadata update are separate calls, so a crash between them can leave an unprompted successor.
 - `AgentWork` (`server/agent-work.ts`) serializes per-agent tasks (requests, queue watchers, and turn ends, so parallel tool calls or a watcher and turn end cannot race) and dispatches turn ends to waiters. `agent.turn.after` notifies waiters synchronously outside the task chain before settling the action named in metadata.
 
 ## Permissions
@@ -115,7 +115,7 @@ Each agent's turn counter counts model steps, compactions, and handoffs since th
 
 ## Agent feed
 
-`AgentFeed` (`server/agent-feed.ts`) holds the one agent-list subscription and fans updates out to the status publisher, session tracker and action recovery. The first agent open, turn hook or stats subscription starts it, since only those receive the Paseo API. Concurrent calls share an in-flight start. A failed start retries on the next call. The feed subscribes with background agents included and follows each page of the directory (200 entries per page in Paseo 0.21.6, from the server source). Attach the listener before requesting the first page. The SDK can emit an update before the initial list resolves (0.20.3 client subscription source). Live updates and removals take precedence over snapshots on every page.
+`AgentFeed` (`server/agent-feed.ts`) holds the one agent-list subscription and fans updates out to the status publisher, session tracker and action recovery. The first agent open, turn hook or stats subscription starts it. Concurrent calls share an in-flight start. A failed start retries on the next call. The feed subscribes with background agents included and follows each page of the directory (200 entries per page in Paseo 0.21.6, from the server source). Attach the listener before requesting the first page. The SDK can emit an update before the initial list resolves (0.20.3 client subscription source). Live updates and removals take precedence over snapshots on every page.
 
 ## Status files
 

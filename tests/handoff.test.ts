@@ -227,6 +227,32 @@ describe("HandoffCoordinator.request", () => {
 });
 
 describe("HandoffCoordinator.settle", () => {
+  it("keeps the original request visible through preparation until the kickoff is recorded", async () => {
+    const world = fakeWorld();
+    const coordinator = await requested(world);
+    let during: unknown;
+    world.state.onCreate = () => {
+      during = world.state.metadata["paseo-continuity"];
+    };
+    world.endTurn();
+    await coordinator.settle(world.context, TURN, completed);
+    expect(during).toMatchObject({ kind: "handoff", turnId: TURN });
+    expect(world.state.metadata["paseo-continuity"]).toBeUndefined();
+    expect(readTransfer(world.state.metadata)?.phase).toBe("starting");
+  });
+
+  it("does not start a successor when the plugin stops during the quiet check", async () => {
+    const world = fakeWorld();
+    const work = new AgentWork();
+    const coordinator = new HandoffCoordinator(work, report, carry);
+    await coordinator.request(world.context, "next", live());
+    world.endTurn();
+    await coordinator.settle({ ...world.context, pause: async () => work.stop() }, TURN, completed);
+    expect(world.state.created).toEqual([]);
+    expect(world.state.queue).toEqual([]);
+    expect(world.state.metadata["paseo-continuity"]).toMatchObject({ kind: "handoff" });
+  });
+
   it("uses the current snapshot when carrying a predecessor's stats", async () => {
     const world = fakeWorld();
     const snapshot = world.context.agent.current();

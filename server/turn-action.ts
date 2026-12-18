@@ -1,16 +1,19 @@
 import { randomUUID } from "node:crypto";
 import type { AgentToolResult, PluginTurnOutcome } from "@getpaseo/plugin/server";
 import type { TurnActionCancellation } from "../shared/guidance.ts";
+import { type DeliveryAgent, findUserMessage } from "./delivery.ts";
+import { clearIssue } from "./notifications.ts";
 import type { PaseoAgentHandle, PaseoAgentQueueItem } from "./paseo-types.ts";
 import {
   isLive,
   isOwnMessage,
   OWN_MESSAGE_PREFIX,
-  pendingConflict,
+  type PendingAction,
   pendingMetadata,
   readPending,
   type TurnAction,
 } from "./pending.ts";
+import { readTransfer } from "./transfer.ts";
 
 /** The parts of Paseo's agent handle that every turn action uses. */
 export type TurnActionAgent = Pick<
@@ -33,6 +36,42 @@ type AgentState = "quiet" | "busy" | "settling";
 /** A tool result that refuses the request. */
 export function refusal(text: string): AgentToolResult {
   return { text, isError: true };
+}
+
+const NOUNS: Readonly<Record<PendingAction["kind"], string>> = {
+  compact: "compaction",
+  compacting: "compaction",
+  resume: "continuation",
+  "compact-after-turn": "compaction",
+  handoff: "handoff",
+};
+
+/**
+ * The refusal for a new request while another action is live, or undefined
+ * when the agent may record one. Each agent has one pending action at a time.
+ */
+export async function pendingConflict(
+  agent: Pick<DeliveryAgent, "queue" | "timeline" | "activeTurn"> &
+    Pick<PaseoAgentHandle, "metadata" | "setMetadata">,
+): Promise<string | undefined> {
+  const transfer = readTransfer(agent.metadata);
+  if (transfer)
+    return `A handoff to agent ${transfer.successorId} is already recorded. Leave the prior task to the successor.`;
+  const existing = readPending(agent.metadata);
+  if (existing === undefined || !isLive(agent, existing)) return undefined;
+  // omp can dispatch before its send returns. Do not release the slot until the final write.
+  if (existing.kind === "resume" && existing.delivery.accepted) {
+    const { messageId, startedAt } = existing.delivery;
+    const queue = await agent.queue.list();
+    if (
+      !queue.items.some((item) => item.id === messageId) &&
+      (await findUserMessage(agent.timeline, messageId, startedAt))
+    ) {
+      await agent.setMetadata({ ...pendingMetadata(null), ...clearIssue });
+      return undefined;
+    }
+  }
+  return `A ${NOUNS[existing.kind]} is already pending. End your turn to let it run.`;
 }
 
 /**
@@ -80,65 +119,32 @@ export async function recordTurnAction(
     confirmed = !signal.aborted;
     return confirmed;
   } finally {
-    if (!confirmed) await clearTurnAction(agent, action.kind, action.turnId);
+    if (!confirmed && (await matchesTurnAction(agent, action.kind, action.turnId)))
+      await agent.setMetadata(pendingMetadata(null));
   }
 }
 
-/** Clears a pending action of the kind and returns it, or undefined when none was pending. */
-export async function clearTurnAction<K extends TurnAction["kind"]>(
+/** Only touch a request made by this turn. A later turn may have replaced it. */
+export async function matchesTurnAction(
   agent: TurnActionAgent,
-  kind: K,
+  kind: TurnAction["kind"],
   turnId: string,
-): Promise<ActionOf<K> | undefined> {
+): Promise<boolean> {
   await agent.refresh();
   const pending = readPending(agent.metadata);
-  if (pending?.kind !== kind || pending.turnId !== turnId) return undefined;
-  await agent.setMetadata(pendingMetadata(null));
-  return pending as ActionOf<K>;
+  return pending?.kind === kind && pending.turnId === turnId;
 }
 
-type Claim<A> =
-  | { readonly status: "none" }
-  | { readonly status: "stale" }
-  | { readonly status: "claimed"; readonly action: A };
-
-/**
- * Claims a pending action when a turn ends. An action for another turn stays
- * while that turn runs; one left behind by a missed turn end is cleared as
- * stale. Claiming clears the entry, so no other trigger acts on it.
- */
-async function claimTurnAction<K extends TurnAction["kind"]>(
-  agent: TurnActionAgent,
-  kind: K,
-  endedTurnId: string | null,
-): Promise<Claim<ActionOf<K>>> {
-  await agent.refresh();
-  const pending = readPending(agent.metadata);
-  if (pending?.kind !== kind) return { status: "none" };
-  if (pending.unconfirmed) {
-    await agent.setMetadata(pendingMetadata(null));
-    return { status: "none" };
-  }
-  const action = pending as ActionOf<K>;
-  if (action.turnId !== endedTurnId) {
-    if (isLive(agent, action)) return { status: "none" };
-    await agent.setMetadata(pendingMetadata(null));
-    return { status: "stale" };
-  }
-  await agent.setMetadata(pendingMetadata(null));
-  return { status: "claimed", action };
-}
-
-/** A claimed action that may run, or why it must not. */
+/** An action that may proceed or a cancellation to handle under the same lock. */
 export type Settlement<A> =
   | { readonly stopped: true }
   | { readonly action: A }
   | { readonly cancellation: TurnActionCancellation };
 
 /**
- * Claims the action of the kind when a turn ends and decides whether it may
- * run: a missed turn end, a stopped turn, or a failed turn cancels it.
- * Undefined when no such action waits for this turn.
+ * Call under AgentWork. Keep the request visible during preparation so a
+ * restarted plugin can warn instead of silently abandoning it. Success
+ * replaces it with the command or transfer. Cancellation clears it.
  */
 export async function settleTurnAction<K extends TurnAction["kind"]>(
   agent: TurnActionAgent,
@@ -146,17 +152,28 @@ export async function settleTurnAction<K extends TurnAction["kind"]>(
   endedTurnId: string | null,
   outcome: PluginTurnOutcome,
 ): Promise<Settlement<ActionOf<K>> | undefined> {
-  const claim = await claimTurnAction(agent, kind, endedTurnId);
-  if (claim.status === "none") return undefined;
-  if (outcome.kind === "canceled") return { stopped: true };
-  if (claim.status === "stale") {
+  await agent.refresh();
+  const pending = readPending(agent.metadata);
+  if (pending?.kind !== kind) return;
+  if (pending.unconfirmed) {
+    await agent.setMetadata(pendingMetadata(null));
+    return;
+  }
+  const action = pending as ActionOf<K>;
+  const stale = action.turnId !== endedTurnId;
+  if (stale && isLive(agent, action)) return;
+  if (outcome.kind === "canceled") {
+    await agent.setMetadata(pendingMetadata(null));
+    return { stopped: true };
+  }
+  if (stale) {
     const error = "the plugin missed the end of the turn that requested it";
     return { cancellation: { reason: "failed", error } };
   }
   if (outcome.kind === "failed") {
     return { cancellation: { reason: "failed", error: outcome.error.message } };
   }
-  return { action: claim.action };
+  return { action };
 }
 
 function isWaitingMessage(item: PaseoAgentQueueItem): boolean {
@@ -245,14 +262,14 @@ export async function quietOrCancellation(
   return { reason: "failed", error: "the agent did not become idle" };
 }
 
-/** Queues a message from the plugin, tagged so its own messages can be told apart. */
-export function sendOwn(
-  agent: Pick<TurnActionAgent, "send">,
+/** Clear the request before queueing its notice. Never withdraw another sender's message. */
+export async function sendCancellation(
+  agent: Pick<TurnActionAgent, "setMetadata" | "send">,
   text: string,
-  label: string,
 ): Promise<void> {
-  return agent.send(text, {
+  await agent.setMetadata(pendingMetadata(null));
+  await agent.send(text, {
     activeTurnBehavior: "queue",
-    messageId: `${OWN_MESSAGE_PREFIX}${label}-${randomUUID()}`,
+    messageId: `${OWN_MESSAGE_PREFIX}notice-${randomUUID()}`,
   });
 }

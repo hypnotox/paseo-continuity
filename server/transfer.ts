@@ -3,6 +3,7 @@ import { z } from "zod";
 import { deliver, deliverySchema, newDelivery } from "./delivery.ts";
 import { alertUser, clearIssue, retryAlert } from "./notifications.ts";
 import type { JsonValue, PaseoAgentHandle, PaseoApi } from "./paseo-types.ts";
+import { pendingMetadata } from "./pending.ts";
 import { countLiveSubagents } from "./subagents.ts";
 
 const TRANSFER_KEY = "paseo-continuity.transfer";
@@ -67,7 +68,11 @@ export async function beginTransfer(
     userMessageAt,
   };
   try {
-    await agent.setMetadata({ ...transferMetadata(transfer), ...clearIssue });
+    await agent.setMetadata({
+      ...pendingMetadata(null),
+      ...transferMetadata(transfer),
+      ...clearIssue,
+    });
   } catch {
     // Before sending, distinguish a missing transfer from a lost reply.
     await agent.refresh();
