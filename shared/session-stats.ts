@@ -259,20 +259,13 @@ export function spelledOut(counts: Counts): string {
   return `${plural(counts.steps, "turn")}, ${plural(counts.compactions, "compaction")}, ${plural(counts.handoffs, "handoff")} since the last input`;
 }
 
-/** Whether the pill shows: more than one turn, or any compaction or handoff, since the input. */
-export function worthShowing(counts: Counts): boolean {
-  return counts.steps > 1 || counts.compactions > 0 || counts.handoffs > 0;
-}
-
-/** The popover's table of both stretches, as Markdown. */
-export function statsTable(view: StatsView): string {
-  const row = (label: string, key: keyof Counts) =>
-    `| ${label} | ${view.sinceInput[key]} | ${view.session[key]} |`;
-  return [
-    "| | Since last input | Session |",
-    "|---|---:|---:|",
-    row("Turns", "steps"),
-    row("Compactions", "compactions"),
-    row("Handoffs", "handoffs"),
-  ].join("\n");
+/** Once a session has activity worth displaying, a new input keeps the history accessible. */
+export function worthShowing(view: StatsView): boolean {
+  const { session, operation, problem, window } = view;
+  return (
+    Boolean(operation || problem || window) ||
+    session.steps > 1 ||
+    session.compactions > 0 ||
+    session.handoffs > 0
+  );
 }

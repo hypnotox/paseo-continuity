@@ -86,7 +86,7 @@ async function install(home: string, assumeYes: boolean): Promise<void> {
         ? `- add or update ${changedEvents.join(" and ")} hooks running \`${command}\` in ${hooksFile}`
         : `- keep its ${events} hooks in ${hooksFile}`,
       `- record your trust in those hooks in ${path.join(home, "config.toml")} through Codex`,
-      "The hook reads Codex's session rollout and config.toml, inserts one line when context pressure changes, and under Paseo counts model steps and compactions for the Paseo plugin.",
+      "The hook reads Codex's session rollout and config.toml and inserts a notice when context pressure changes. Under Paseo it counts steps and compactions and saves context usage history locally.",
     ].join("\n"),
   );
   if (!(await confirm("Proceed?", assumeYes))) {

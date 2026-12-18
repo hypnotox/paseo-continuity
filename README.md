@@ -10,7 +10,7 @@ Supports **Claude Code**, **Antigravity** (`agy`), **OpenCode**, **Codex**, and 
 ## Requirements
 
 - **Node.js 22+** on `PATH` for the sensing hooks (nothing to build or `npm install`—every hook is a single committed JavaScript bundle)
-- **Paseo 0.20.3+** (optional; required for `compact_session`, `handoff_session`, and the turn counter)
+- **Paseo 0.20.3+** (optional; required for `compact_session`, `handoff_session`, and session activity)
 - **OpenCode 2+** (if using OpenCode)
 - **omp 19.4+** (if using omp)
 
@@ -54,7 +54,7 @@ For one session from a local checkout: `claude --plugin-dir /path/to/paseo-conti
 
 **Specifics**
 
-- **Injection:** `PostToolUse` (`additionalContext`), skipping subagent tool calls. A `Stop` hook only counts the turn's last model step for the Paseo plugin.
+- **Injection:** `PostToolUse` (`additionalContext`), skipping subagent tool calls. `Stop` records the final step and context usage for Paseo silently.
 - **Context limit:** Follows `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, `autoCompactWindow` / `modelSettings`, `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, and auto-compact disable flags; defaults to ~367k on 1M models (`400k − 33k`).
 - **Outside Paseo:** The context window is unknown unless `CLAUDE_CODE_MAX_CONTEXT_TOKENS` is set, so models with windows smaller than 400k may auto-compact before a notice fires.
 
@@ -117,7 +117,7 @@ The installer previews every change and asks before writing (`--yes` skips confi
 
 **Specifics**
 
-- **Injection:** `PostToolUse` (`additionalContext`), skipping subagent tool calls. The `Stop` entry only counts the turn's last model step for the Paseo plugin.
+- **Injection:** `PostToolUse` (`additionalContext`), skipping subagent tool calls. `Stop` records the final step and context usage for Paseo silently.
 - **Context limit:** Reads root keys (`model_auto_compact_token_limit`, `model_post_turn_compact_threshold_percent`, `model_auto_compact_token_limit_scope`) from `$CODEX_HOME/config.toml` and `/etc/codex/config.toml`; defaults to 90% of the model window (e.g., 244,800 on a 272k model). Does not read project `.codex/config.toml`, `--profile`, `-c`, or Paseo per-thread overrides.
 - **Turn-end compaction:** Because Paseo runs Codex's `/compact` out of band (canceling active turns), the plugin waits until the agent is idle with an empty queue before sending `/compact`, sends the resume notes, and re-sends any user prompt text canceled in the brief race window.
 
@@ -144,7 +144,7 @@ For a local checkout: `omp plugin link /path/to/paseo-continuity` (or one sessio
 
 ### Pressure levels
 
-Sensing inserts a single `<inserted-context source="paseo-continuity/pressure">` line only when the pressure level changes—or transiently per request on `omp`, where it is never stored in history—and resets silently after compaction. A level triggers when the percentage of the context limit, the absolute token count, or the remaining-token reserve is reached (whichever comes first):
+Sensing inserts a single `<inserted-context source="paseo-continuity/pressure">` line only when the pressure level changes—or transiently per request on `omp`, where the notice stays out of the conversation history—and resets silently after compaction. A level triggers when the percentage of the context limit, the absolute token count, or the remaining-token reserve is reached (whichever comes first):
 
 | Level | % of limit | Tokens | Reserve | Advice |
 |---|---|---|---|---|
@@ -165,13 +165,21 @@ At critical pressure, agents should prefer handoff between phases when saved sta
 
 Every message the plugin or a hook inserts is wrapped in `<inserted-context source="paseo-continuity/…">` tags so the agent can distinguish it from user text.
 
-### Turn counter
+### Session activity
 
-A pill above each agent's composer shows how much the agent did on its own since your last message, as `12t · 1c · 0h`: turns, compactions, and handoffs. A turn is one model step with the actions it requests; the harness's sensing integration counts them exactly, so the counter needs it installed. The pill appears after more than one turn, or after any compaction or handoff. Pressing it shows the same counts since your last message and for the whole session.
+The pill above the composer shows turns, compactions, and handoffs since your last input, for example `12t · 1c · 0h`. It appears after the second turn in a session or the first compaction or handoff. A clock marks a pending action and a warning icon flags a delivery problem. Press the pill to see the details.
 
-- **Last input:** Your message, or the parent agent's prompt to a subagent, that starts a turn. Messages steered into a running turn do not reset the counter; one that arrives after the agent settled starts a new turn and does. Notifications, messages from subagents or other agents, schedules, and the plugin's own messages never reset it.
-- **Session:** Starts with a new agent, including a fork, and continues across `handoff_session`, whose successor inherits the counts.
-- **Compactions:** Manual, automatic, and `compact_session` compactions all count. Claude Code runs no hook after a manual `/compact`, so it appears with the agent's next step.
+**Context used** shows the last measured pressure and usage against the effective context limit. The graph follows the session across compactions and handoffs. Hover, tap, or use the arrow keys to inspect a reading. If a limit is unknown, the graph uses tokens. After a reset, the previous peak stays on the graph while the dialog waits for a new reading.
+
+**Activity** compares work since your last input with the whole session.
+
+- A turn is one model response and the actions it requests. A message from you or a parent agent starts a new count when it starts a turn. Steering a running turn, peer messages, notifications, schedules and the plugin's own messages leave the count intact.
+- A new agent or fork starts a session. A handoff continues it, carrying earlier counts and readings forward.
+- Manual, automatic, and tool-requested compactions count. Claude Code runs no hook after a manual `/compact`, so it appears with the next step.
+
+Update the Paseo plugin **and** each harness's sensing integration for the graph. History begins with the updated integration. Where only Paseo reports window usage, a **Context** pill can show that value without a pressure estimate. Pending actions and problems are visible even without counts.
+
+Under Paseo the hooks keep local readings in `~/.cache/paseo-continuity/history/`. They store timestamps, token counts, limits, pressure levels and compaction markers. They never store prompt or response text there. These files retain every reading, including after archival, so successors can show earlier history. Deleting the files removes that history.
 
 ### Handoff metadata for other Paseo plugins
 
@@ -226,7 +234,7 @@ Development requires **Node.js 22.18+** (which runs the TypeScript bundle script
 
 ```bash
 npm install
-npm run bundle    # rebuild committed hook bundles in dist/
+npm run bundle    # rebuild the committed hooks and session dialog
 npm run format    # apply formatting and import order
 npm run check     # format, lint, typecheck, deadcode, bundle freshness, tests, plugin validators
 ./awf check       # validate docs/ knowledge bundle and workflow files

@@ -32,7 +32,7 @@
     "lint": "biome lint --error-on-warnings",
     "deadcode": "knip",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.frame.json",
     "check:ci": "npm run format:check && npm run lint && npm run typecheck && npm run deadcode && npm run bundle:check && npm test",
     "check": "npm run check:ci && claude plugin validate . && agy plugin validate ."
   },

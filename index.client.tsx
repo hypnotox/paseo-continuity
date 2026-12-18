@@ -4,7 +4,7 @@ import { SessionStatsPill } from "./client/session-stats-pill.tsx";
 export default function contribute(client: PluginClientContext) {
   const cleanup = client.addComposerPillItem({
     id: "session-stats",
-    title: "Turn counter",
+    title: "Session activity",
     Component: SessionStatsPill,
   });
   return cleanup;

@@ -17,7 +17,6 @@ import {
   spelledOut,
   statsMetadata,
   statsOf,
-  statsTable,
   successorStats,
   viewOf,
   withInput,
@@ -104,23 +103,21 @@ describe("the pill", () => {
     );
   });
 
-  it("shows after more than one turn, or after any compaction or handoff", () => {
-    expect(worthShowing(NO_COUNTS)).toBe(false);
-    expect(worthShowing({ ...NO_COUNTS, steps: 1 })).toBe(false);
-    expect(worthShowing({ ...NO_COUNTS, steps: 2 })).toBe(true);
-    expect(worthShowing({ ...NO_COUNTS, compactions: 1 })).toBe(true);
-    expect(worthShowing({ ...NO_COUNTS, handoffs: 1 })).toBe(true);
+  it("keeps activity accessible after a new input resets the displayed counts", () => {
+    const show = (session: typeof NO_COUNTS) => worthShowing({ sinceInput: NO_COUNTS, session });
+    expect(show(NO_COUNTS)).toBe(false);
+    expect(show({ ...NO_COUNTS, steps: 1 })).toBe(false);
+    expect(show({ ...NO_COUNTS, steps: 2 })).toBe(true);
+    expect(show({ ...NO_COUNTS, compactions: 1 })).toBe(true);
+    expect(show({ ...NO_COUNTS, handoffs: 1 })).toBe(true);
   });
 
-  it("tabulates both stretches for the popover", () => {
-    const table = statsTable({ sinceInput: counts12, session: { ...counts12, steps: 40 } });
-    expect(table.split("\n")).toEqual([
-      "| | Since last input | Session |",
-      "|---|---:|---:|",
-      "| Turns | 12 | 40 |",
-      "| Compactions | 1 | 1 |",
-      "| Handoffs | 0 | 0 |",
-    ]);
+  it("provides access to operations, problems and window usage even without counts", () => {
+    const empty = { sinceInput: NO_COUNTS, session: NO_COUNTS, countsUnavailable: true } as const;
+    expect(worthShowing(empty)).toBe(false);
+    expect(worthShowing({ ...empty, operation: "Compacting" })).toBe(true);
+    expect(worthShowing({ ...empty, problem: "Check queue" })).toBe(true);
+    expect(worthShowing({ ...empty, window: { usedTokens: 52, maxTokens: null } })).toBe(true);
   });
 });
 

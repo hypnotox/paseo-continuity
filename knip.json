@@ -3,6 +3,7 @@
   "entry": [
     "index.server.ts",
     "index.client.tsx",
+    "client/dialog/page.ts",
     "sensing/*/hook.ts",
     "sensing/opencode/plugin.ts",
     "sensing/codex/install.ts",

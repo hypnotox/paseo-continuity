@@ -1,7 +1,7 @@
 ---
 type: Project Topic
 title: Paseo plugin
-description: How the Paseo plugin gives agents compact_session and handoff_session, runs them after the requesting turn, approves its own tools, publishes per-agent status files, and keeps each agent's turn counter; read before changing the plugin entry, server/, or the agent-facing wording.
+description: How the Paseo plugin gives agents compact_session and handoff_session, runs them after the requesting turn, approves its own tools, publishes per-agent status files, and shows counts, delivery problems and context history for a session; read before changing the plugin entry, server/, or the agent-facing wording.
 paths:
   - "index.server.ts"
   - "paseo-plugin.json"
@@ -13,6 +13,10 @@ paths:
   - "shared/stats-contract.ts"
   - "index.client.tsx"
   - "client/**"
+  - "shared/history.ts"
+  - "scripts/bundle.ts"
+  - "tsconfig.frame.json"
+  - "tests/chart.test.ts"
 ---
 
 # Paseo plugin
@@ -23,6 +27,7 @@ The repository root is a Paseo plugin (`paseo-plugin.json`, `index.server.ts`, a
 
 - Paseo accepts only `index.server.ts`, `index.client.ts(x)`, and modules under `server/`, `client/`, and `shared/`. The client bundle runs inside the Paseo app with React supplied by Paseo; `react` and `@types/react` are development dependencies for type checks only. `shared/` may not import Node built-ins because Paseo compiles it as shared code; sensing hooks import `shared/` too.
 - On a clean Git install (no `node_modules`), Paseo's bundler resolves only `@getpaseo/plugin/*` and `zod`, rejecting even `import type` from `@getpaseo/client` or `@getpaseo/protocol/*`. Derive needed Paseo types from `@getpaseo/plugin/server` in `server/paseo-types.ts`. Biome enforces both import boundaries.
+- `scripts/bundle.ts` builds the dialog's typed browser entry `client/dialog/page.ts` into `client/dialog/script.generated.ts`, a string that Paseo imports into the frame's static HTML. Run `npm run bundle` after editing it or its imports. Keep live values out of the HTML. The browser code has a separate DOM typecheck in `tsconfig.frame.json`.
 - The `@getpaseo/plugin` dev dependency can be newer than the minimum Paseo version in `paseo-plugin.json`, so type checks do not catch an API the minimum lacks; treat such fields as optional and keep a fallback.
 
 ## Compaction
@@ -101,8 +106,11 @@ Each agent's turn counter counts model steps, compactions, and handoffs since th
 - **Counts files:** Named by agent ID, or `opencode-<session id>` for OpenCode agents from `persistence.sessionId` (Paseo 0.20.3 reports Codex's thread ID, OpenCode's `ses_…` session ID, and Claude Code's session ID there; Antigravity's is a wrapped plugin value). The tracker watches the counts directory and removes an agent's counts when it is archived or removed, not when it closes, since a closed agent can resume. Files of agents archived while the plugin was not running, or written by a hook after the archive, stay behind; they are small and nothing reads them.
 - **History:** A successor inherits the list of predecessor history file names and handoff times in `paseo-continuity.stats`. Use the OpenCode session ID while still available, and ignore samples after the cutoff so an agent reopening later cannot alter the successor's graph. Missing history leaves a handoff marker. The modal's `session-history` subscription reads [sensed history](sensing.md#context-history) in order, sends batches of up to 512 rows, then follows the current file from the last complete line. Earlier segments are read only once per subscription.
 - **Subscription:** `session-stats` (`shared/stats-contract.ts`) pushes the first available view for an agent, then changes only. A missing OpenCode session ID or unreadable counts file preserves the last good counts and saved input totals. Before the first successful read, a successor can still show inherited counts. A handoff in that interval carries the known lower bound from predecessors and saved input totals. Pending actions and problems are visible even before the first counts. Raw window usage from Paseo is a fallback when counts are unavailable and does not establish a pressure level.
-- **Pill (`client/session-stats-pill.tsx`):** A composer pill item subscribes per agent and renders `ComposerPill` with the since-input counts as `12t · 1c · 0h`, only when more than one step or any compaction or handoff happened; pressing it opens a popover with a Markdown table of since-input and session counts.
-- **Live check:** Established end to end with Paseo 0.20.3 and Claude Code 2.1.340 on an isolated daemon, plugin installed from a clean copy, throwaway agent, and project-level sensing hooks: sequential steps, reset on a new message, a manual `/compact` (counted at the next hook, placed before the input), `compact_session` with its continue message (no reset), and a handoff (successor adopts carried counts plus one handoff; the predecessor's counts file is removed on archive). The rendered pill and popover were not observed in the app.
+- The composer pill displays since-input counts as `12t · 1c · 0h` once the session exceeds one turn or has a compaction or handoff. A pending action, alert, or fallback window reading can surface it earlier. Keep it accessible when input resets the count.
+- Pressing the pill opens Paseo's `Modal`. The client mounts the history subscription only after the sandboxed `HtmlFrame` has registered its message listener. A frame reload starts a fresh subscription and changing agents remounts the pill. Send theme and stats separately from history. The frame reports visible height because automatic sizing can include collapsed content. It relays Escape because key events stay inside it.
+- `client/dialog/chart.ts` orders the readings by time. Only readings strictly after the last compaction or handoff can represent current pressure. Unknown limits switch the graph to tokens. Tap, hover and arrow keys inspect individual readings.
+- In the Paseo 0.21.6 web client in Chromium, an isolated daemon with throwaway Codex agents and scripted model responses showed a handoff carrying history and counts. Additional synthetic histories exercised both themes, narrow layouts, live appends, empty data and delayed readings across a reset.
+- **Live check:** Established end to end with Paseo 0.20.3 and Claude Code 2.1.340 on an isolated daemon, plugin installed from a clean copy, throwaway agent, and project-level sensing hooks: sequential steps, reset on a new message, a manual `/compact` (counted at the next hook, placed before the input), `compact_session` with its continue message (no reset), and a handoff (successor adopts carried counts plus one handoff; the predecessor's counts file is removed on archive).
 
 ## Agent feed
 
