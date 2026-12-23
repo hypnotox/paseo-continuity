@@ -18,7 +18,7 @@ From the checkout that owns the decision:
 
 Use one record per coherent decision area, splitting choices with independent reasons to change. Apply `agentic-artifact-design`, follow `awf docs knowledge` for metadata, and replace starter prompts. Record the choice, scope, evidence, and lasting rationale so the record stands on its own; link related active ADRs and topics rather than copying requirements or implementation inventories. Working intents and specs are usually retired at completion, so convert any link to one into a commit pointer (`git show <commit>:<path>`) when it is retired.
 
-When `agentic-reviewing`'s review trigger applies ("When independent review is required"—read it before deciding), obtain independent review of the record as that skill routes it (`agentic-premise-checker`); routine corrections need none. Assess fit to the agreed outcome and constraints, assumptions, grounds for rejecting alternatives, conciseness and single ownership, and consistency with active authority. An applicable direction review can cover this; address material findings before dependent work.
+When `agentic-reviewing`'s review trigger applies ("When independent review is required"—read it before deciding), obtain independent review of the record as `agentic-reviewing` routes decision records; routine corrections need none. Alongside its decision-record criteria, include conciseness, single ownership, and consistency with active authority. An applicable direction challenge can cover this; address material findings before dependent work.
 
 ## Maintain decision authority
 
@@ -30,7 +30,7 @@ Records under `docs/decisions/` carry two hand-maintained fields updated togethe
 | `accepted` | `draft` | Agreed, but not yet fully in effect. |
 | `active` | `stable` | Governs the repository; applicable implementation has been verified. |
 
-`decision_status` owns the state; `status` is its OKF representation. Record only agreement and verified implementation that actually happened—never invent acceptance: an ADR created for an unconfirmed autonomous choice stays `pending`/`draft` until a human accepts it, even if its implementation is already verified. With human agreement and verified implementation, a decision may move from `pending` to `active` in the same change. `awf check` rejects missing or inconsistent pairs; migrate legacy `status: pending|accepted|active` fields via `awf docs migrate`.
+`decision_status` owns the state; `status` is its OKF representation. Keep an ADR `pending`/`draft` until a human accepts the decision, even if the implementation is already verified. With human agreement and verified implementation, a decision may move from `pending` to `active` in the same change. `awf check` rejects missing or inconsistent pairs; migrate legacy `status: pending|accepted|active` fields via `awf docs migrate`.
 
 Keep all records in `docs/decisions/` and link active ADRs from relevant topics (`awf-topics`). When authority changes:
 

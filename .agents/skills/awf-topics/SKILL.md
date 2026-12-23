@@ -8,7 +8,7 @@ description: Find and read current project topics with awf resolve at the start 
 
 Use this workflow at the start of work, when moving to new paths, and when implementation changes facts a topic states or introduces an area that needs a new topic. Reuse read context during the task instead of resolving before every edit. Examples use `./awf` (substitute the repository's runner); each `awf-<page>` skill is also readable via `./awf docs <page>`.
 
-Each non-reserved `docs/topics/**/*.md` file is a topic: current project guidance plus repository-relative `paths` selectors. Other Markdown under `docs/` is not a topic. Follow `awf docs knowledge` for shared metadata.
+Each non-reserved `docs/topics/**/*.md` file supplies current project guidance and repository-relative `paths` selectors. Its ID is the path relative to `docs/topics/` without the Markdown extension. IDs must be unique, so `area.md` and `area.MD` cannot coexist in one directory. Other Markdown under `docs/` does not route. Follow `awf docs knowledge` for shared metadata and reserved names.
 
 ## Find applicable context
 
