@@ -20,7 +20,7 @@ Edit `AGENTS.md` and `CLAUDE.md` directly; they are author-owned (`./awf docs ag
 
 ## Commands and gates
 
-- Run `npm ci` with Node 22.18 or newer. Pin the [core library](https://github.com/hypnotox/paseo-plugin-core) by Git tag and `plugin-ci.yml` to that tag's commit. Pin `plugin-release.yml` independently. Commit the lockfile with dependency changes.
+- Run `npm ci` with Node 22.18 or newer. Pin the [core library](https://github.com/hypnotox/paseo-plugin-core) to a GitHub tarball using the release tag's full commit SHA. In isolated tests, OpenCode 2.6.7 failed to prepare core as a Git dependency during `plugin add` and `plugin update`. Pin `plugin-ci.yml` to the same commit and `plugin-release.yml` independently. Commit the lockfile with dependency changes.
 - `npm run check`: formatting, lint, types, dead code, hook bundle freshness, tests, and the Claude Code and Antigravity plugin validators, so it needs the `claude` and `agy` CLIs; CI runs `npm run check:ci`, the same without the validators. `npm run bundle` rebuilds the committed hook bundles in `dist/`. `npm run format` applies formatting and import order. Use `npx vitest run <file>` for narrow feedback while editing.
 - `./awf check`: validate the `docs/` knowledge bundle, topic selectors, and generated outputs. After changing the AWF version, run `./awf render` first to refresh the fixed AWF skills and launch infrastructure; rendering never rewrites agent guides or topics.
 
