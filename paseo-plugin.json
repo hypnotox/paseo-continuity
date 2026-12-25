@@ -1,5 +1,5 @@
 {
-  "id": "paseo-continuity",
+  "id": "hypnotox-continuity",
   "name": "Context continuity",
   "description": "Lets agents compact or hand off at a safe point. Shows context pressure, usage history, and counts of turns, compactions, and handoffs.",
   "build": [["npm", "ci", "--omit=dev", "--ignore-scripts"]],

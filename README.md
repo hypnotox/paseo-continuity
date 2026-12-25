@@ -29,7 +29,7 @@ paseo daemon config set daemon.tools.enabled true
 paseo plugin install git:hypnotox/paseo-continuity
 ```
 
-Run `paseo plugin ls` to confirm `paseo-continuity` is `running`. Existing agents pick up the tools on their next session open.
+Run `paseo plugin ls` to confirm `hypnotox-continuity` is `running`. Existing agents pick up the tools on their next session open.
 
 ### 2. Harness sensing
 
