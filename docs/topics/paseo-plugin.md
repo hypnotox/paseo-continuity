@@ -30,6 +30,10 @@ The repository root is a Paseo plugin (`paseo-plugin.json`, `index.server.ts`, a
 - `scripts/bundle.ts` builds the dialog's typed browser entry `client/dialog/page.ts` into `client/dialog/script.generated.ts`, a string that Paseo imports into the frame's static HTML. Run `npm run bundle` after editing it or its imports. Keep live values out of the HTML. The browser code has a separate DOM typecheck in `tsconfig.frame.json`.
 - The `@getpaseo/plugin` dev dependency can be newer than the minimum Paseo version in `paseo-plugin.json`, so type checks do not catch an API the minimum lacks; treat such fields as optional and keep a fallback.
 
+## Shared runtime
+
+The core adapter joins the runtime through its own `agent.open.before` handler. An empty `server/core.mjs` lets Continuity host other modules while session actions, recovery and subscriptions stay local. Keep pending actions in Paseo metadata so startup recovery and turn hooks share one record.
+
 ## Compaction
 
 `agent.open.before` attaches `compact_session` and `handoff_session` and appends guidance from `shared/guidance.ts` on interactive opens across all five providers.

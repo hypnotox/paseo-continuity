@@ -1,6 +1,7 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { subscription } from "paseo-plugin-core";
 import { AgentFeed } from "paseo-plugin-core/agents";
+import { createAdapter } from "paseo-plugin-core/runtime";
 import { appendSessionTools } from "paseo-plugin-core/sdk";
 import { AfterTurnCompactor, paseoCompactionContext } from "./server/after-turn-compaction.ts";
 import { AgentWork } from "./server/agent-work.ts";
@@ -24,7 +25,9 @@ import { sessionHistorySubscription, sessionStatsSubscription } from "./shared/s
 
 const report = (error: unknown) => console.error("paseo-continuity:", error);
 
-export default function contribute(server: PluginServerContext) {
+export default createAdapter({ id: "hypnotox-continuity", report }, registerContinuity);
+
+function registerContinuity(server: PluginServerContext) {
   const publisher = new StatusPublisher(new StatusStore(), report);
   const stats = new SessionStatsTracker(new CountsStore(), report);
   const work = new AgentWork();

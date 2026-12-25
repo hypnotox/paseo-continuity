@@ -23,6 +23,8 @@ Install the Paseo plugin once, then install the sensing integration for each har
 
 ### 1. Paseo plugin
 
+Check `paseo plugin ls` before upgrading. If the installed ID is `paseo-continuity`, run `paseo plugin disable paseo-continuity` first, then install the current plugin below. Approve the new ID in each app. If you already have `hypnotox-continuity`, use `paseo plugin update hypnotox-continuity`.
+
 Enable plugins and Paseo tools (`daemon.tools.enabled`, which plugin tools rely on), then install the plugin with the Paseo daemon running:
 
 ```bash
@@ -146,6 +148,8 @@ For a local checkout: `omp plugin link /path/to/paseo-continuity` (or one sessio
 </details>
 
 ## How it works
+
+Continuity can host other plugins’ modules in the [shared runtime](https://github.com/hypnotox/paseo-plugin-core/blob/v0.3.0/runtime.md) when an agent opens. Continuity handles compaction, handoff and recovery directly. It keeps resume notes, session settings and history out of shared hooks and runtime checkpoints.
 
 ### Pressure levels
 
