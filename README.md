@@ -9,6 +9,7 @@ Supports **Claude Code**, **Antigravity** (`agy`), **OpenCode**, **Codex**, and 
 
 ## Requirements
 
+- Paseo Git installation and updates need **npm** on the daemon host and access to GitHub. Paseo installs the pinned [paseo-plugin-core](https://github.com/hypnotox/paseo-plugin-core) library automatically. For a local path install, run `npm ci` in the checkout first.
 - **Node.js 22+** on `PATH` for the sensing hooks (nothing to build or `npm install`—every hook is a single committed JavaScript bundle)
 - **Paseo 0.20.3+** (optional; required for `compact_session`, `handoff_session`, and session activity)
 - **OpenCode 2+** (if using OpenCode)
@@ -114,6 +115,8 @@ The installer previews every change and asks before writing (`--yes` skips confi
 
 - **Update:** Run the same command again; it fetches the latest commit and keeps trust intact. Installs from before the turn counter have no `Stop` entry; re-running adds and trusts it.
 - **Remove:** `npx -p github:hypnotox/paseo-continuity paseo-continuity-codex --remove`.
+
+Removal may leave an empty group in `hooks.json` to preserve trust for later groups. If you manually combined handlers in the same group, review those following the removed handler.
 
 **Specifics**
 
@@ -230,10 +233,10 @@ Invalid JSON or missing fields are logged to hook stderr and fall back to the de
 
 ## Development
 
-Development requires **Node.js 22.18+** (which runs the TypeScript bundle script directly). No lockfile is committed.
+Development requires **Node.js 22.18+** (which runs the TypeScript bundle script directly).
 
 ```bash
-npm install
+npm ci
 npm run bundle    # rebuild the committed hooks and session dialog
 npm run format    # apply formatting and import order
 npm run check     # format, lint, typecheck, deadcode, bundle freshness, tests, plugin validators

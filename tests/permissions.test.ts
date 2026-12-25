@@ -1,4 +1,4 @@
-import type { AgentPermissionRequest } from "@getpaseo/protocol/agent-types";
+import type { AgentPermissionRequest } from "paseo-plugin-core/sdk";
 import { describe, expect, it } from "vitest";
 import { ownToolApproval } from "../server/permissions.ts";
 

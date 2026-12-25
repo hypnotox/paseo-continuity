@@ -1,7 +1,8 @@
-import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, readFile, rename, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { open, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import { writeAtomically } from "paseo-plugin-core/harness";
 import {
   INITIAL_PRESSURE_STATE,
   type PressureState,
@@ -78,10 +79,7 @@ export async function readState(key: StateKey): Promise<PressureState> {
 export async function writeState(key: StateKey, state: PressureState): Promise<void> {
   const file = stateFile(key);
   if (file === undefined) return;
-  await mkdir(path.dirname(file), { recursive: true });
-  const temporary = `${file}.${randomUUID()}.tmp`;
-  await writeFile(temporary, JSON.stringify(state));
-  await rename(temporary, file);
+  await writeAtomically(file, JSON.stringify(state));
 }
 
 /**

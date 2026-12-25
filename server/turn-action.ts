@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { AgentToolResult, PluginTurnOutcome } from "@getpaseo/plugin/server";
+import { errorMessage } from "paseo-plugin-core";
 import type { TurnActionCancellation } from "../shared/guidance.ts";
 import { type DeliveryAgent, findUserMessage } from "./delivery.ts";
 import { clearIssue } from "./notifications.ts";
@@ -255,7 +256,7 @@ export async function quietOrCancellation(
   try {
     quiet = await awaitQuiet(agent, endedTurnId, userMessageAt, pause);
   } catch (error) {
-    return { reason: "failed", error: error instanceof Error ? error.message : String(error) };
+    return { reason: "failed", error: errorMessage(error) };
   }
   if (quiet === "quiet") return undefined;
   if (quiet === "busy") return { reason: "messages" };

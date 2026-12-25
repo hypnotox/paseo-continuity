@@ -2,11 +2,11 @@
 // and after a tool call inserts a pressure line when the level changes.
 import { homedir } from "node:os";
 import path from "node:path";
+import { readStdin } from "paseo-plugin-core/harness";
 import { agentCountsKey, recordActivity } from "../activity.ts";
 import { readJson, readJsonLinesTail } from "../files.ts";
 import { isRecord } from "../json.ts";
 import { runSensing } from "../run.ts";
-import { readStdin } from "../stdin.ts";
 import { type ClaudeSettings, claudeCompactionPoint } from "./compaction-point.ts";
 import { readClaudeActivity, readClaudeTranscript } from "./transcript.ts";
 

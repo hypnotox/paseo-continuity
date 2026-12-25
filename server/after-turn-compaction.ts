@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { AgentToolResult, PluginHookAgent, PluginTurnOutcome } from "@getpaseo/plugin/server";
+import { errorMessage } from "paseo-plugin-core";
 import {
   compactionCanceled,
   continueAfterCompaction,
@@ -48,10 +49,6 @@ const compactId = () => `${OWN_MESSAGE_PREFIX}compact-${randomUUID()}`;
 const COMPACTION_TIMEOUT_MS = 15 * 60_000;
 /** Paseo runs Codex's out-of-band work, such as compaction, as turns with this ID prefix. */
 const isOutOfBandTurn = (turnId: string | null) => turnId?.startsWith("autonomous-") === true;
-
-function describe(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 /**
  * Compaction for providers where Paseo runs `/compact` out of band even when
@@ -200,7 +197,7 @@ export class AfterTurnCompactor {
     } catch (error) {
       // A lost reply need not mean the command failed.
       if (await findUserMessage(agent.timeline, messageId, Date.now())) return true;
-      await this.#notify(agent, { reason: "failed", error: describe(error) });
+      await this.#notify(agent, { reason: "failed", error: errorMessage(error) });
       return false;
     }
   }

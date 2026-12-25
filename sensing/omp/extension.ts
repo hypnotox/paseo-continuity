@@ -1,3 +1,4 @@
+import { errorMessage } from "paseo-plugin-core";
 import { agentCountsKey, recordActivity } from "../activity.ts";
 import { recordHistory } from "../history.ts";
 import { thresholdsFrom } from "../thresholds.ts";
@@ -85,7 +86,7 @@ export default function paseoContinuityExtension(pi: OmpExtensionApi): void {
       try {
         breakdown = await ctx.getContextBreakdown?.();
       } catch (error) {
-        warn(`paseo-continuity: ${error instanceof Error ? error.message : String(error)}`);
+        warn(`paseo-continuity: ${errorMessage(error)}`);
       }
       const usage = hasBreakdownCore(breakdown) ? undefined : ctx.getContextUsage?.();
       const activeTools = pi.getActiveTools?.() ?? [];
@@ -111,7 +112,7 @@ export default function paseoContinuityExtension(pi: OmpExtensionApi): void {
         ],
       };
     } catch (error) {
-      warn(`paseo-continuity: ${error instanceof Error ? error.message : String(error)}`);
+      warn(`paseo-continuity: ${errorMessage(error)}`);
       return undefined;
     }
   });

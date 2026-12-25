@@ -1,7 +1,4 @@
-/** A JSON object, as opposed to an array, a primitive, or null. */
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+export { isRecord } from "paseo-plugin-core";
 
 /** Removes comments and trailing commas outside strings, so JSONC parses as JSON. */
 function stripJsonc(text: string): string {

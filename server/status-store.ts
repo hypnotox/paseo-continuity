@@ -1,7 +1,7 @@
-import { randomUUID } from "node:crypto";
-import { mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { readdir, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import { writeAtomically } from "paseo-plugin-core/harness";
 import { type AgentStatus, STATUS_DIRECTORY, statusFileName } from "../shared/status.ts";
 
 /** Writes and removes the per-agent status files that sensing hooks read. */
@@ -15,13 +15,7 @@ export class StatusStore {
   async write(status: AgentStatus): Promise<void> {
     const name = statusFileName(status.agentId);
     if (name === undefined) return;
-    await mkdir(this.#directory, { recursive: true });
-    const target = path.join(this.#directory, name);
-    // Write then rename, so a hook never reads a half-written file. Each write
-    // gets its own temporary file, because updates for one agent can overlap.
-    const temporary = `${target}.${randomUUID()}.tmp`;
-    await writeFile(temporary, JSON.stringify(status));
-    await rename(temporary, target);
+    await writeAtomically(path.join(this.#directory, name), JSON.stringify(status));
   }
 
   /** Removes an agent's status and anything a hook keeps beside it. */

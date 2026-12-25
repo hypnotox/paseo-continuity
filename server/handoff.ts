@@ -4,6 +4,7 @@ import {
   type PluginHookAgent,
   type PluginTurnOutcome,
 } from "@getpaseo/plugin/server";
+import { errorMessage, handoffMetadata } from "paseo-plugin-core";
 import { z } from "zod";
 import {
   HANDOFF_SCHEDULED,
@@ -15,7 +16,7 @@ import {
 import type { AgentWork } from "./agent-work.ts";
 import { type CreationSettings, readCreation } from "./creation.ts";
 import type { JsonValue, PaseoAgent, PaseoAgentHandle, PaseoApi } from "./paseo-types.ts";
-import { isOwnMessage, PREDECESSOR_KEY } from "./pending.ts";
+import { isOwnMessage } from "./pending.ts";
 import { countLiveSubagents } from "./subagents.ts";
 import { beginTransfer } from "./transfer.ts";
 import {
@@ -65,10 +66,6 @@ export interface HandoffContext {
   /** Creates the successor without a prompt. */
   createSuccessor(spec: SuccessorSpec): Promise<Successor>;
   pause(ms: number): Promise<void>;
-}
-
-function describe(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /** The successor keeps the old agent's configuration, workspace, parent, title, and visibility. */
@@ -218,7 +215,7 @@ export class HandoffCoordinator {
       if (this.#work.stopped.aborted) return;
       successor = await context.createSuccessor(successorSpec(context.origin, snapshot, carried));
     } catch (error) {
-      return this.#notify(agent, { reason: "failed", error: describe(error) });
+      return this.#notify(agent, { reason: "failed", error: errorMessage(error) });
     }
     // Record a boundary before the last quiet check. Only input after this point
     // can belong to a wake of the retired agent.
@@ -229,7 +226,7 @@ export class HandoffCoordinator {
       cursor = page.endCursor ?? null;
     } catch (error) {
       await successor.archive().catch(this.#report);
-      return this.#notify(agent, { reason: "failed", error: describe(error) });
+      return this.#notify(agent, { reason: "failed", error: errorMessage(error) });
     }
     if (!(await this.#stillQuiet(agent, successor, turnId, userMessageAt))) return;
     if (this.#work.stopped.aborted) {
@@ -263,7 +260,7 @@ export class HandoffCoordinator {
       recheck = await lookAfterTurn(agent, turnId, userMessageAt);
     } catch (error) {
       await successor.archive().catch(this.#report);
-      await this.#notify(agent, { reason: "failed", error: describe(error) });
+      await this.#notify(agent, { reason: "failed", error: errorMessage(error) });
       return false;
     }
     if (recheck === "quiet") return true;
@@ -319,7 +316,7 @@ export function paseoHandoffContext(paseo: PaseoApi, origin: PluginHookAgent): H
         config: { provider, modeId, thinkingOptionId, ...creation },
         title: spec.title,
         background: spec.background,
-        metadata: { ...spec.carriedMetadata, [PREDECESSOR_KEY]: spec.predecessorAgentId },
+        metadata: handoffMetadata(spec.predecessorAgentId, spec.carriedMetadata),
         ...(spec.parentAgentId === undefined ? {} : { parent: spec.parentAgentId }),
       };
       if (spec.workspaceId !== undefined) {

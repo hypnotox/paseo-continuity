@@ -4,9 +4,34 @@
 import { homedir as homedir4 } from "node:os";
 import path4 from "node:path";
 
+// node_modules/paseo-plugin-core/dist/harness.js
+import { randomUUID } from "node:crypto";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
+async function readStdin() {
+  const chunks = [];
+  for await (const chunk of process.stdin)
+    chunks.push(chunk);
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    return void 0;
+  }
+}
+async function writeAtomically(file, content) {
+  await mkdir(dirname(file), { recursive: true });
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, content);
+    await rename(temporary, file);
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => {
+    });
+    throw error;
+  }
+}
+
 // sensing/activity.ts
-import { randomUUID as randomUUID2 } from "node:crypto";
-import { mkdir as mkdir3, rename as rename2, writeFile as writeFile2 } from "node:fs/promises";
 import { homedir as homedir3 } from "node:os";
 import path3 from "node:path";
 
@@ -55,8 +80,8 @@ function countsFileName(key) {
 var COUNTS_DIRECTORY = [".cache", "paseo-continuity", "counts"];
 
 // sensing/files.ts
-import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, readFile, rename, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { open, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 
@@ -214,10 +239,7 @@ async function readState(key) {
 async function writeState(key, state) {
   const file = stateFile(key);
   if (file === void 0) return;
-  await mkdir(path.dirname(file), { recursive: true });
-  const temporary = `${file}.${randomUUID()}.tmp`;
-  await writeFile(temporary, JSON.stringify(state));
-  await rename(temporary, file);
+  await writeAtomically(file, JSON.stringify(state));
 }
 async function readJsonLinesTail(file, warn2, maxBytes = 1 << 20) {
   let handle;
@@ -319,23 +341,25 @@ async function writeCounts(key, observed) {
     compactions: addOccurrences(before.compactions, observed.compactions ?? [])
   };
   if (after.steps === before.steps && after.compactions === before.compactions) return;
-  await mkdir3(path3.dirname(file), { recursive: true });
-  const temporary = `${file}.${randomUUID2()}.tmp`;
-  await writeFile2(temporary, JSON.stringify(after));
-  await rename2(temporary, file);
+  await writeAtomically(file, JSON.stringify(after));
   return freshOccurrences(before.compactions, observed.compactions ?? []);
 }
 
-// sensing/json.ts
+// node_modules/paseo-plugin-core/dist/index.js
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-// shared/inserted-context.ts
+// node_modules/paseo-plugin-core/dist/context.js
 function insertedContext(source, body) {
-  return `<inserted-context source="paseo-continuity/${source}">
+  return `<inserted-context source="${source}">
 ${body}
 </inserted-context>`;
+}
+
+// shared/inserted-context.ts
+function insertedContext2(source, body) {
+  return insertedContext(`paseo-continuity/${source}`, body);
 }
 
 // shared/advice.ts
@@ -361,7 +385,7 @@ function usageFigures(usage) {
 }
 function pressureNotice(usage, level, audience) {
   const advice = level === "critical" ? `${ADVICE[level]} ${ACTIONS[audience]}` : ADVICE[level];
-  return insertedContext("pressure", `${usageFigures(usage)}; pressure=${level}. ${advice}`);
+  return insertedContext2("pressure", `${usageFigures(usage)}; pressure=${level}. ${advice}`);
 }
 
 // sensing/sense.ts
@@ -433,17 +457,6 @@ async function runSensing(run) {
     await writeState(key, result.state);
   }
   return result.notice;
-}
-
-// sensing/stdin.ts
-async function readStdin() {
-  const chunks = [];
-  for await (const chunk of process.stdin) chunks.push(chunk);
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  } catch {
-    return void 0;
-  }
 }
 
 // sensing/tokens.ts

@@ -1,7 +1,6 @@
-import { randomUUID } from "node:crypto";
-import { mkdir, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import { writeAtomically } from "paseo-plugin-core/harness";
 import {
   type ActivityCounts,
   addOccurrences,
@@ -90,9 +89,6 @@ async function writeCounts(key: CountsKey, observed: Observed): Promise<number[]
     compactions: addOccurrences(before.compactions, observed.compactions ?? []),
   };
   if (after.steps === before.steps && after.compactions === before.compactions) return;
-  await mkdir(path.dirname(file), { recursive: true });
-  const temporary = `${file}.${randomUUID()}.tmp`;
-  await writeFile(temporary, JSON.stringify(after));
-  await rename(temporary, file);
+  await writeAtomically(file, JSON.stringify(after));
   return freshOccurrences(before.compactions, observed.compactions ?? []);
 }

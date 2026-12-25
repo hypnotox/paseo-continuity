@@ -1,9 +1,9 @@
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { PaseoAgentUpdate, PaseoApi } from "@getpaseo/client";
+import { AgentFeed } from "paseo-plugin-core/agents";
+import type { PaseoAgentUpdate, PaseoApi } from "paseo-plugin-core/sdk";
 import { describe, expect, it } from "vitest";
-import { AgentFeed } from "../server/agent-feed.ts";
 import { StatusPublisher, type StatusSink } from "../server/status-publisher.ts";
 import { StatusStore } from "../server/status-store.ts";
 import type { AgentStatus } from "../shared/status.ts";

@@ -1,10 +1,11 @@
 // Antigravity PreInvocation hook: counts model steps and compactions for the Paseo plugin,
 // and inserts a pressure line when the level changes.
+
+import { readStdin } from "paseo-plugin-core/harness";
 import { agentCountsKey, recordActivity } from "../activity.ts";
 import { readJsonLinesTail } from "../files.ts";
 import { isRecord } from "../json.ts";
 import { runSensing } from "../run.ts";
-import { readStdin } from "../stdin.ts";
 import { antigravityCompactionPoint } from "./compaction-point.ts";
 import { readAntigravityCompactions, readAntigravityTranscript } from "./transcript.ts";
 

@@ -7,7 +7,7 @@ import type { CodexCompactionSettings } from "./compaction-point.ts";
 type TomlScalar = string | number | boolean;
 
 /** The user's Codex directory: `CODEX_HOME`, else `~/.codex`. */
-export function codexHome(env: Env): string {
+function codexHome(env: Env): string {
   return env.CODEX_HOME || path.join(homedir(), ".codex");
 }
 

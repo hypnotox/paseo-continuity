@@ -1,6 +1,8 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { subscription } from "paseo-plugin-core";
+import { AgentFeed } from "paseo-plugin-core/agents";
+import { appendSessionTools } from "paseo-plugin-core/sdk";
 import { AfterTurnCompactor, paseoCompactionContext } from "./server/after-turn-compaction.ts";
-import { AgentFeed } from "./server/agent-feed.ts";
 import { AgentWork } from "./server/agent-work.ts";
 import { compactTool, settleCompaction } from "./server/compaction.ts";
 import { CountsStore } from "./server/counts-store.ts";
@@ -65,15 +67,14 @@ export default function contribute(server: PluginServerContext) {
     if (request.purpose !== "interactive") return;
     publisher.equip(request.agentId);
     const transfer = readTransfer(request.metadata);
-    return {
-      ...request,
-      tools: [...request.tools, compactTool(request.provider, afterTurnCompactions, work), handoff],
-      appendSystemPrompt: [
-        ...(request.appendSystemPrompt ?? []),
+    return appendSessionTools(
+      request,
+      [compactTool(request.provider, afterTurnCompactions, work), handoff],
+      [
         systemGuidance(toolNames),
         ...(transfer?.phase === "retired" ? [retiredGuidance(transfer.successorId)] : []),
       ],
-    };
+    );
   });
 
   // Several harness modes prompt for plugin tools and would otherwise stall unattended runs.
@@ -92,37 +93,29 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(sessionStatsSubscription, ({ agentId }, { paseo, push, signal }) => {
     begin(paseo);
-    const release = stats.subscribe(agentId, (view) => {
-      push(view).catch(report);
-    });
-    if (signal.aborted) release();
-    else signal.addEventListener("abort", release, { once: true });
+    return subscription(signal, () =>
+      stats.subscribe(agentId, (view) => {
+        push(view).catch(report);
+      }),
+    );
   });
 
   server.handle(sessionHistorySubscription, ({ agentId }, { paseo, push, signal }) => {
     if (signal.aborted) return;
     begin(paseo);
-    return new Promise<void>((resolve, reject) => {
+    return subscription(signal, (fail) => {
       let current: HistorySource | undefined;
       let close: (() => void) | undefined;
       const release = stats.subscribe(agentId, (_view, source) => {
         if (current === source) return;
         close?.();
         current = source;
-        close = followHistory(source, push, (error) => {
-          release();
-          reject(error);
-        });
+        close = followHistory(source, push, fail);
       });
-      signal.addEventListener(
-        "abort",
-        () => {
-          release();
-          close?.();
-          resolve();
-        },
-        { once: true },
-      );
+      return () => {
+        release();
+        close?.();
+      };
     });
   });
 

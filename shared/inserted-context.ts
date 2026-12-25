@@ -1,3 +1,5 @@
+import { insertedContext as wrap } from "paseo-plugin-core/context";
+
 /** Where an inserted text comes from; it names the part of paseo-continuity that wrote it. */
 export type InsertedContextSource = "pressure" | "compact" | "handoff";
 
@@ -7,5 +9,5 @@ export type InsertedContextSource = "pressure" | "compact" | "handoff";
  * message and line goes through this; an agent-written body stays intact inside.
  */
 export function insertedContext(source: InsertedContextSource, body: string): string {
-  return `<inserted-context source="paseo-continuity/${source}">\n${body}\n</inserted-context>`;
+  return wrap(`paseo-continuity/${source}`, body);
 }

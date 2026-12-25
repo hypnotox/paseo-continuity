@@ -1,13 +1,8 @@
+import { hookCommand, planInstallation, planRemoval } from "paseo-plugin-core/codex";
 import { describe, expect, it } from "vitest";
 import { codexCompactionPoint } from "../sensing/codex/compaction-point.ts";
 import { codexCompactionSettings, rootTomlScalars } from "../sensing/codex/config.ts";
-import {
-  findSensingHooks,
-  hookCommand,
-  isSensingCommand,
-  withoutSensingHooks,
-  withSensingHook,
-} from "../sensing/codex/hooks-file.ts";
+import { isSensingCommand, sensingHooks } from "../sensing/codex/hooks-file.ts";
 import { readCodexRollout } from "../sensing/codex/transcript.ts";
 
 const at = (second: number) => `2026-12-08T22:00:${String(second).padStart(2, "0")}.000Z`;
@@ -157,6 +152,8 @@ describe("Codex configuration", () => {
 });
 
 describe("hooks.json edits", () => {
+  const post = { ...sensingHooks, events: ["PostToolUse"] } as const;
+  const stop = { ...sensingHooks, events: ["Stop"] } as const;
   const script = "/home/user/.codex/hooks/paseo-continuity.mjs";
   const command = hookCommand(script);
   const other = { hooks: [{ type: "command", command: "python3 ~/.codex/hooks/other.py" }] };
@@ -169,16 +166,17 @@ describe("hooks.json edits", () => {
     const commands = [`node ${script}.backup`, `echo '${script}'`, `${command} && echo done`];
     const group = { hooks: commands.map((command) => ({ type: "command", command })) };
     const original = { hooks: { Stop: [group] } };
-    const installed = withSensingHook(original, script, command, "Stop");
-    expect(installed.position).toEqual({ group: 1, handler: 0 });
-    expect(withoutSensingHooks(installed.document, script)).toEqual(original);
+    const installed = planInstallation(original, script, stop);
+    expect(installed.actions).toEqual([{ event: "Stop", group: 1, handler: 0, action: "added" }]);
+    expect(planRemoval(installed.document, script, sensingHooks).document).toEqual(original);
   });
 
   it("appends the hook after the user's hooks and keeps their positions", () => {
     const document = { description: "mine", hooks: { PostToolUse: [other], Stop: [other] } };
-    const installed = withSensingHook(document, script, command, "PostToolUse");
-    expect(installed.position).toEqual({ group: 1, handler: 0 });
-    expect(installed.changed).toBe(true);
+    const installed = planInstallation(document, script, post);
+    expect(installed.actions).toEqual([
+      { event: "PostToolUse", group: 1, handler: 0, action: "added" },
+    ]);
     expect(installed.document).toEqual({
       description: "mine",
       hooks: {
@@ -190,78 +188,75 @@ describe("hooks.json edits", () => {
 
   it("installs the Stop hook in its own event", () => {
     const document = { hooks: { PostToolUse: [other], Stop: [other] } };
-    const installed = withSensingHook(document, script, command, "Stop");
-    expect(installed.position).toEqual({ group: 1, handler: 0 });
+    const installed = planInstallation(document, script, stop);
+    expect(installed.actions).toEqual([{ event: "Stop", group: 1, handler: 0, action: "added" }]);
     expect(installed.document).toEqual({
       hooks: {
         PostToolUse: [other],
         Stop: [other, { hooks: [{ type: "command", command, timeout: 10 }] }],
       },
     });
-    expect(findSensingHooks(installed.document, script, "PostToolUse")).toEqual([]);
+    expect(planRemoval(installed.document, script, post).positions).toEqual([]);
   });
 
   it("reinstalls in place, so the trust key stays the same", () => {
-    const first = withSensingHook({}, script, command, "PostToolUse").document;
-    const again = withSensingHook(first, script, command, "PostToolUse");
-    expect(again).toEqual({ document: first, position: { group: 0, handler: 0 }, changed: false });
+    const first = planInstallation({}, script, post).document;
+    const again = planInstallation(first, script, post);
+    expect(again).toEqual({
+      document: first,
+      actions: [{ event: "PostToolUse", group: 0, handler: 0, action: "kept" }],
+    });
   });
 
   it("brings an older definition up to date at its position", () => {
     const old = {
       hooks: { PostToolUse: [{ hooks: [{ type: "command", command: `node ${script}` }] }, other] },
     };
-    const updated = withSensingHook(old, script, command, "PostToolUse");
-    expect(updated.position).toEqual({ group: 0, handler: 0 });
-    expect(updated.changed).toBe(true);
-    expect(findSensingHooks(updated.document, script, "PostToolUse")).toEqual([
-      { group: 0, handler: 0 },
+    const updated = planInstallation(old, script, post);
+    expect(updated.actions).toEqual([
+      { event: "PostToolUse", group: 0, handler: 0, action: "updated" },
+    ]);
+    expect(planRemoval(updated.document, script, post).positions).toEqual([
+      { event: "PostToolUse", group: 0, handler: 0 },
     ]);
   });
 
   it("removes only the sensing hooks, from every event", () => {
     const both = (document: Record<string, unknown>) =>
-      withSensingHook(
-        withSensingHook(document, script, command, "PostToolUse").document,
-        script,
-        command,
-        "Stop",
-      ).document;
-    expect(withoutSensingHooks(both({ hooks: { PostToolUse: [other] } }), script)).toEqual({
+      planInstallation(document, script, sensingHooks).document;
+    expect(
+      planRemoval(both({ hooks: { PostToolUse: [other] } }), script, sensingHooks).document,
+    ).toEqual({
       hooks: { PostToolUse: [other] },
     });
-    expect(withoutSensingHooks(both({}), script)).toEqual({ hooks: {} });
+    expect(planRemoval(both({}), script, sensingHooks).document).toEqual({ hooks: {} });
   });
 
   it("reinstalls in place and removes cleanly when the script path contains an apostrophe", () => {
     const quotedScript = "/tmp/o'brien/.codex/hooks/paseo-continuity.mjs";
     const quotedCommand = hookCommand(quotedScript);
-    const firstPost = withSensingHook({}, quotedScript, quotedCommand, "PostToolUse");
-    const firstBoth = withSensingHook(firstPost.document, quotedScript, quotedCommand, "Stop");
+    const firstPost = planInstallation({}, quotedScript, post);
+    const firstBoth = planInstallation(firstPost.document, quotedScript, stop);
 
-    expect(findSensingHooks(firstBoth.document, quotedScript, "PostToolUse")).toEqual([
-      { group: 0, handler: 0 },
+    expect(planRemoval(firstBoth.document, quotedScript, post).positions).toEqual([
+      { event: "PostToolUse", group: 0, handler: 0 },
     ]);
-    expect(findSensingHooks(firstBoth.document, quotedScript, "Stop")).toEqual([
-      { group: 0, handler: 0 },
+    expect(planRemoval(firstBoth.document, quotedScript, stop).positions).toEqual([
+      { event: "Stop", group: 0, handler: 0 },
     ]);
 
-    const reinstalled = withSensingHook(
-      firstBoth.document,
-      quotedScript,
-      quotedCommand,
-      "PostToolUse",
-    );
+    const reinstalled = planInstallation(firstBoth.document, quotedScript, post);
     expect(reinstalled).toEqual({
       document: firstBoth.document,
-      position: { group: 0, handler: 0 },
-      changed: false,
+      actions: [{ event: "PostToolUse", group: 0, handler: 0, action: "kept" }],
     });
 
     expect(isSensingCommand(quotedCommand, quotedScript)).toBe(true);
     expect(isSensingCommand(`node "${quotedScript}"`, quotedScript)).toBe(true);
     expect(isSensingCommand("python3 other.py", quotedScript)).toBe(false);
     expect(isSensingCommand(undefined, quotedScript)).toBe(false);
-    expect(withoutSensingHooks(firstBoth.document, quotedScript)).toEqual({ hooks: {} });
+    expect(planRemoval(firstBoth.document, quotedScript, sensingHooks).document).toEqual({
+      hooks: {},
+    });
   });
 });

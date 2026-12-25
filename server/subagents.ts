@@ -1,3 +1,4 @@
+import { PARENT_LABEL } from "paseo-plugin-core/agents";
 import type { PaseoAgent, PaseoApi } from "./paseo-types.ts";
 
 /** Archiving a parent can archive or detach every child, including idle children. */
@@ -7,7 +8,7 @@ export function isLiveSubagent(child: Pick<PaseoAgent, "status" | "archivedAt">)
 
 export async function countLiveSubagents(paseo: PaseoApi, parentId: string) {
   const options = {
-    filter: { labels: { "paseo.parent-agent-id": parentId }, includeBackground: true },
+    filter: { labels: { [PARENT_LABEL]: parentId }, includeBackground: true },
     includeBackground: true,
   };
   let page = await paseo.agents.list(options);

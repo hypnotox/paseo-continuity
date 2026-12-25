@@ -1,10 +1,11 @@
 // Codex PostToolUse and Stop hook: counts model steps and compactions for the Paseo plugin,
 // and after a tool call inserts a pressure line when the level changes.
+
+import { readStdin } from "paseo-plugin-core/harness";
 import { agentCountsKey, recordActivity } from "../activity.ts";
 import { readJsonLinesTail } from "../files.ts";
 import { isRecord } from "../json.ts";
 import { runSensing } from "../run.ts";
-import { readStdin } from "../stdin.ts";
 import { codexCompactionPoint } from "./compaction-point.ts";
 import { codexCompactionSettings, readCodexConfigs } from "./config.ts";
 import { readCodexActivity, readCodexRollout } from "./transcript.ts";

@@ -1,4 +1,5 @@
 import type { PluginHookAgent } from "@getpaseo/plugin/server";
+import { predecessorOf } from "paseo-plugin-core";
 import { type ActivityCounts, countsFileName } from "../shared/activity.ts";
 import { type HistorySource, historyFileName } from "../shared/history.ts";
 import {
@@ -15,7 +16,7 @@ import {
 import type { CountsSource } from "./counts-store.ts";
 import { readIssue } from "./notifications.ts";
 import type { JsonValue, PaseoAgent, PaseoAgentUpdate, PaseoApi } from "./paseo-types.ts";
-import { PREDECESSOR_KEY, readPending } from "./pending.ts";
+import { readPending } from "./pending.ts";
 import { findTimelineRows } from "./timeline.ts";
 import { readTransfer } from "./transfer.ts";
 import { inputTime } from "./turn-input.ts";
@@ -55,11 +56,6 @@ function updateFile(tracked: Tracked, agent: AgentFacts): boolean {
   tracked.source = { ...tracked.source, current: historyFileName(fileName) };
   delete tracked.counts;
   return true;
-}
-
-function predecessorOf(metadata: Readonly<Record<string, JsonValue>> | null | undefined) {
-  const value = metadata?.[PREDECESSOR_KEY];
-  return typeof value === "string" ? value : undefined;
 }
 
 function activityOf(agent: AgentFacts): Tracked["activity"] {
@@ -102,7 +98,7 @@ function activityOf(agent: AgentFacts): Tracked["activity"] {
 
 function trackedOf(agent: AgentFacts): { tracked: Tracked; unsaved: boolean } {
   const saved = agent.metadata?.[STATS_KEY];
-  const stats = statsOf(agent.id, predecessorOf(agent.metadata), saved);
+  const stats = statsOf(agent.id, predecessorOf(agent) ?? undefined, saved);
   // A successor adopting its predecessor's stats, or a fork dropping copied ones.
   const unsaved =
     saved !== undefined && JSON.stringify(statsMetadata(stats)) !== JSON.stringify(saved);
