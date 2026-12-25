@@ -7,6 +7,8 @@ Supports **Claude Code**, **Antigravity** (`agy`), **OpenCode**, **Codex**, and 
 - **Inside [Paseo](https://paseo.sh):** One Paseo plugin gives every agent `compact_session` and `handoff_session`, auto-approves them, and publishes context usage. Per-harness sensing injects pressure notices mid-turn.
 - **Outside Paseo:** Sensing integrations still run on their own. At critical pressure, they tell the agent to ask you to run `/compact`.
 
+Part of [paseo-plugins](https://github.com/hypnotox/paseo-plugins), a catalog of published Paseo plugins.
+
 ## Requirements
 
 - Paseo Git installation and updates need **npm** on the daemon host and access to GitHub. Paseo installs the pinned [paseo-plugin-core](https://github.com/hypnotox/paseo-plugin-core) library automatically. For a local path install, run `npm ci` in the checkout first.
