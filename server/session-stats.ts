@@ -1,5 +1,5 @@
 import type { PluginHookAgent } from "@getpaseo/plugin/server";
-import { predecessorOf } from "paseo-plugin-core";
+import { predecessorOf } from "paseo-plugin-core/contracts/continuity";
 import { type ActivityCounts, countsFileName } from "../shared/activity.ts";
 import { type HistorySource, historyFileName } from "../shared/history.ts";
 import {

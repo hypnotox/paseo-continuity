@@ -49,7 +49,7 @@
     "zod": "4.6.7"
   },
   "dependencies": {
-    "paseo-plugin-core": "https://codeload.github.com/hypnotox/paseo-plugin-core/tar.gz/3a6c692e0352e00a61857afd878c933aeafaa7f0"
+    "paseo-plugin-core": "https://codeload.github.com/hypnotox/paseo-plugin-core/tar.gz/7e625e7368baaefa43a2180cffdd2f28ca840f72"
   },
   "overrides": {
     "i18next@26.3.0": "26.3.4",

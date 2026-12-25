@@ -1,11 +1,13 @@
 import type { PluginHookAgent } from "@getpaseo/plugin/server";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import { PREDECESSOR_KEY, predecessorOf } from "paseo-plugin-core/contracts/continuity";
 import { describe, expect, it, vi } from "vitest";
 import { AgentWork } from "../server/agent-work.ts";
 import { CompactionCancellations } from "../server/cancellations.ts";
 import {
   type HandoffContext,
   HandoffCoordinator,
+  handoffMetadata,
   paseoHandoffContext,
   type SuccessorSpec,
   successorSpec,
@@ -586,6 +588,31 @@ describe("successorSpec", () => {
       cwd: "/work",
     });
   });
+});
+
+it("replaces the predecessor while preserving selected handoff metadata", () => {
+  const carried = Object.freeze({ [PREDECESSOR_KEY]: "first", codexAccount: "2" });
+  const metadata = handoffMetadata("second", carried);
+  expect(metadata).toEqual({ "paseo-continuity.predecessor": "second", codexAccount: "2" });
+  expect(predecessorOf({ metadata })).toBe("second");
+  expect(handoffMetadata("first", {})).toEqual({ "paseo-continuity.predecessor": "first" });
+});
+
+it("preserves carried field types and widens string indexes for the predecessor", () => {
+  const carried = { [PREDECESSOR_KEY]: null, codexAccount: "2", flags: [true] };
+  const metadata = handoffMetadata("agent-2", carried);
+  metadata[PREDECESSOR_KEY] satisfies string;
+  metadata.codexAccount satisfies string;
+  metadata.flags satisfies boolean[];
+  predecessorOf({ metadata }) satisfies string | null;
+  handoffMetadata("agent-1", {}) satisfies Record<string, string>;
+
+  const counts: Record<string, number> = { turns: 2 };
+  const mixed = handoffMetadata("agent-2", counts);
+  mixed[PREDECESSOR_KEY] satisfies string;
+  mixed satisfies Record<string, number | string>;
+  // @ts-expect-error The predecessor adds a string even when the input only held numbers.
+  mixed satisfies Record<string, number>;
 });
 
 describe("paseoHandoffContext.createSuccessor", () => {

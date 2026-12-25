@@ -4,7 +4,8 @@ import {
   type PluginHookAgent,
   type PluginTurnOutcome,
 } from "@getpaseo/plugin/server";
-import { errorMessage, handoffMetadata } from "paseo-plugin-core";
+import { errorMessage } from "paseo-plugin-core";
+import { PREDECESSOR_KEY } from "paseo-plugin-core/contracts/continuity";
 import { z } from "zod";
 import {
   HANDOFF_SCHEDULED,
@@ -302,6 +303,19 @@ export class HandoffCoordinator {
   #notify(agent: HandoffAgent, cancellation: HandoffCancellation): Promise<void> {
     return sendCancellation(agent, handoffCanceled(cancellation));
   }
+}
+
+// A string index also covers the new marker, even when every carried value was a number.
+type CarriedMetadata<T> = {
+  [K in keyof T as Exclude<K, typeof PREDECESSOR_KEY>]: string extends K ? T[K] | string : T[K];
+};
+
+/** Copy the metadata selected for a handoff, replacing any earlier predecessor. */
+export function handoffMetadata<T extends Readonly<Record<string, unknown>>>(
+  predecessorId: string,
+  carried: T,
+): CarriedMetadata<T> & { [PREDECESSOR_KEY]: string } {
+  return { ...carried, [PREDECESSOR_KEY]: predecessorId };
 }
 
 /** Binds a handoff to Paseo for the agent a hook or tool call names. */

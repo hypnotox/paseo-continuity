@@ -149,7 +149,7 @@ For a local checkout: `omp plugin link /path/to/paseo-continuity` (or one sessio
 
 ## How it works
 
-Continuity can host other plugins’ modules in the [shared runtime](https://github.com/hypnotox/paseo-plugin-core/blob/v0.3.0/runtime.md) when an agent opens. Continuity handles compaction, handoff and recovery directly. It keeps resume notes, session settings and history out of shared hooks and runtime checkpoints.
+Continuity can host other plugins’ modules in the [shared runtime](https://github.com/hypnotox/paseo-plugin-core/blob/v0.4.0/runtime.md) when an agent opens. Continuity handles compaction, handoff and recovery directly. It keeps resume notes, session settings and history out of shared hooks and runtime checkpoints.
 
 ### Pressure levels
 
