@@ -28,7 +28,11 @@ Before committing, review the full diff, stage the complete change, then run `np
 
 ## Releases
 
-A release must raise `version` to the same value in `package.json`, `plugin.json`, `.claude-plugin/plugin.json`, and the plugin entry in `.claude-plugin/marketplace.json`, because Claude Code decides from this version whether an installed plugin has an update. Before 1.0, raise the minor version when the commits since the last `v*` tag include a feature and the patch version otherwise. Commit the bump alone as `chore: release X.Y.Z`, then tag that commit `vX.Y.Z`; tagging and pushing need the user's confirmation.
+Claude Code uses the plugin version to detect updates. When publishing changes to the harness integrations, including rebuilt hooks from a core update, include a separate release commit.
+
+Set the same version in `package.json`, `plugin.json`, `.claude-plugin/plugin.json`, and the plugin entry in `.claude-plugin/marketplace.json`. Update both the top-level `version` and `packages[""].version` in `package-lock.json` in that commit.
+
+Before 1.0, bump the minor version if the commits since the last `v*` tag include a feature. Otherwise bump the patch version. Commit the bump alone as `chore: release X.Y.Z`. With the user's confirmation, tag that commit `vX.Y.Z` and push the branch and tag.
 
 ## References
 
