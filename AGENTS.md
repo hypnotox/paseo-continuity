@@ -30,7 +30,7 @@ Before committing, review the full diff, stage the complete change, then run `np
 
 Claude Code uses the plugin version to detect updates. When publishing changes to the harness integrations, including rebuilt hooks from a core update, include a separate release commit.
 
-Set the same version in `package.json`, `plugin.json`, `.claude-plugin/plugin.json`, and the plugin entry in `.claude-plugin/marketplace.json`. Update both the top-level `version` and `packages[""].version` in `package-lock.json` in that commit.
+Run `npm run set-version -- X.Y.Z` to update the package, both lockfile versions, the Agent Plugins manifest and both Claude manifests together. Verify with `npm run check:manifests`.
 
 Before 1.0, bump the minor version if the commits since the last `v*` tag include a feature. Otherwise bump the patch version. Commit the bump alone as `chore: release X.Y.Z`. With the user's authorization, create an annotated `vX.Y.Z` tag on that commit and push the branch and tag. CI publishes the annotation as the GitHub release notes after checks pass.
 

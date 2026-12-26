@@ -24,14 +24,20 @@
   "engines": {
     "node": ">=22.18"
   },
+  "harnessTooling": {
+    "claude": "versioned",
+    "lockfile": true
+  },
   "scripts": {
+    "check:manifests": "harness-tooling check",
+    "set-version": "harness-tooling version",
     "bundle": "node scripts/bundle.ts",
     "bundle:check": "node scripts/bundle.ts --check",
     "format": "biome check --linter-enabled=false --write",
     "format:check": "biome check --linter-enabled=false",
     "lint": "biome lint --error-on-warnings",
     "deadcode": "knip",
-    "test": "vitest run",
+    "test": "npm run check:manifests && vitest run",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.frame.json",
     "check:ci": "npm run format:check && npm run lint && npm run typecheck && npm run deadcode && npm run bundle:check && npm test",
     "check": "npm run check:ci && claude plugin validate . && agy plugin validate ."
@@ -42,6 +48,7 @@
     "@types/node": "22",
     "@types/react": "~19.2.0",
     "esbuild": "0.28.2",
+    "harness-tooling": "https://codeload.github.com/hypnotox/harness-tooling/tar.gz/0cbb3f26aa4a28349e01f28a3c7521926539ac63",
     "knip": "*",
     "react": "^19.1.0",
     "typescript": "*",

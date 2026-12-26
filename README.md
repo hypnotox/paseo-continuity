@@ -239,17 +239,18 @@ Invalid JSON or missing fields are logged to hook stderr and fall back to the de
 
 ## Development
 
-Development requires **Node.js 22.18+** (which runs the TypeScript bundle script directly).
+Development requires **Node.js 22.18+**, npm and tar. The [harness-tooling](https://github.com/hypnotox/harness-tooling) development dependency builds the committed hooks, checks release manifests and tests the packed plugin.
 
 ```bash
 npm ci
-npm run bundle    # rebuild the committed hooks and session dialog
-npm run format    # apply formatting and import order
-npm run check     # format, lint, typecheck, deadcode, bundle freshness, tests, plugin validators
-./awf check       # validate docs/ knowledge bundle and workflow files
+npm run bundle           # rebuild the committed hooks and session dialog
+npm run check:manifests  # check release versions and harness entry points
+npm run format           # apply formatting and import order
+npm run check            # format, lint, typecheck, deadcode, bundle freshness, tests, plugin validators
+./awf check              # validate docs/ knowledge bundle and workflow files
 ```
 
-`npm run check` runs the `claude` and `agy` plugin validators; CI runs `npm run check:ci` without them. See [AGENTS.md](AGENTS.md) for contributor rules and workflow, and `docs/topics/` for subsystem documentation.
+`npm run check` runs the `claude` and `agy` plugin validators. CI runs `npm run check:ci` without them. For releases, `npm run set-version -- X.Y.Z` updates the manifests and lockfile together. See [AGENTS.md](AGENTS.md) for contributor rules and workflow, and `docs/topics/` for subsystem documentation.
 
 ## License
 

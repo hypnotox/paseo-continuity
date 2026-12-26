@@ -1,8 +1,7 @@
+import { fileURLToPath } from "node:url";
+import { withPackedPlugin } from "harness-tooling/testing";
 import { expect, it } from "vitest";
-import marketplace from "../.claude-plugin/marketplace.json" with { type: "json" };
-import claude from "../.claude-plugin/plugin.json" with { type: "json" };
 import pkg from "../package.json" with { type: "json" };
-import agy from "../plugin.json" with { type: "json" };
 
 it("pins core to a commit tarball so OpenCode skips Git dependency preparation", () => {
   expect(pkg.dependencies["paseo-plugin-core"]).toMatch(
@@ -10,9 +9,21 @@ it("pins core to a commit tarball so OpenCode skips Git dependency preparation",
   );
 });
 
-it("keeps the harness and marketplace releases aligned with the package", () => {
-  const { name, version } = pkg;
-  expect(agy.version).toBe(version);
-  expect(claude.version).toBe(version);
-  expect(marketplace.plugins).toContainEqual(expect.objectContaining({ name, version }));
+it("requires versioned Claude manifests and a lockfile", () => {
+  expect(pkg.harnessTooling).toEqual({ claude: "versioned", lockfile: true });
+});
+
+it("ships the OpenCode server, omp extension and Codex installer with its hook", async () => {
+  expect(pkg.omp.extensions).toContain("./dist/omp-extension.mjs");
+  expect(pkg.bin["paseo-continuity-codex"]).toBe("dist/codex-install.mjs");
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  await withPackedPlugin(root, async ({ files, probe }) => {
+    expect(files).toContain("dist/omp-extension.mjs");
+    expect(files).toContain(pkg.bin["paseo-continuity-codex"]);
+    expect(files).toContain("dist/codex-hook.mjs");
+    expect(await probe("console.log(JSON.stringify([plugin.id, typeof plugin.setup]))")).toEqual([
+      "paseo-continuity",
+      "function",
+    ]);
+  });
 });

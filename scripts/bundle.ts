@@ -3,7 +3,7 @@
 
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
-import { bundleHooks, updateBundle } from "paseo-plugin-core/bundle";
+import { bundle, updateBundle } from "harness-tooling/bundle";
 
 const root = new URL("..", import.meta.url);
 const hooks = [
@@ -17,7 +17,7 @@ const hooks = [
 ];
 
 const mode = process.argv.includes("--check") ? "check" : "write";
-await bundleHooks(build, root, hooks, mode);
+await bundle(build, root, hooks, mode);
 
 // HtmlFrame executes a standalone script. Bundle its typed browser entry into
 // a string module that Paseo can import directly from a clean Git install.
