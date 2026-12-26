@@ -68,7 +68,7 @@ export async function pendingConflict(
     const queue = await agent.queue.list();
     const queued = queue.items.find((item) => item.id === messageId);
     if (existing.retrySteer && (queue.held || queued?.held)) {
-      await cancellations.disableSteerRetry(agent, existing);
+      await cancellations.saveReceipt(agent, { ...existing, retrySteer: false });
     }
     if (!queued && (await findDelivery(agent, existing.delivery))) {
       await agent.setMetadata({ ...pendingMetadata(null), ...clearIssue });

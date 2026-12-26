@@ -15,9 +15,10 @@ interface Cancellation {
 }
 
 type Resume = Extract<PendingAction, { kind: "resume" }>;
-interface UnsavedRetryDecision {
+interface UnsavedReceipt {
   readonly messageId: string;
   readonly accepted: boolean;
+  readonly disableRetry: boolean;
 }
 
 /** Sample at the hook, before waiting for the agent. A later prompt can release a Stop hold. */
@@ -41,7 +42,7 @@ function interruptionHeld(agent: Agent): Cancellation["hold"] {
  * after its effects have been saved or the matching action is already gone.
  */
 export class CompactionCancellations {
-  readonly #events = new Map<string, (Cancellation | UnsavedRetryDecision)[]>();
+  readonly #events = new Map<string, (Cancellation | UnsavedReceipt)[]>();
   readonly #stopped: AbortSignal;
 
   constructor(stopped: AbortSignal) {
@@ -52,18 +53,18 @@ export class CompactionCancellations {
     return !this.#stopped.aborted && !this.has(agentId);
   }
 
-  /** Remember the decision across a failed write, even if the queue reopens. */
-  async disableSteerRetry(agent: Pick<Agent, "id" | "setMetadata">, message: Resume) {
+  /** A withdrawn message can vanish from the queue while the receipt write is failing. */
+  async saveReceipt(agent: Pick<Agent, "id" | "setMetadata">, message: Resume) {
     try {
-      await agent.setMetadata(pendingMetadata({ ...message, retrySteer: false }));
+      await agent.setMetadata(pendingMetadata(message));
     } catch (error) {
       const { messageId, accepted } = message.delivery;
-      this.#enqueue(agent.id, { messageId, accepted });
+      this.#enqueue(agent.id, { messageId, accepted, disableRetry: message.retrySteer === false });
       throw error;
     }
   }
 
-  #enqueue(agentId: string, event: Cancellation | UnsavedRetryDecision) {
+  #enqueue(agentId: string, event: Cancellation | UnsavedReceipt) {
     const events = this.#events.get(agentId) ?? [];
     events.push(event);
     this.#events.set(agentId, events);
@@ -94,7 +95,7 @@ export class CompactionCancellations {
     this.#events.delete(agent.id);
   }
 
-  async #applyOne(agent: Agent, event: Cancellation | UnsavedRetryDecision) {
+  async #applyOne(agent: Agent, event: Cancellation | UnsavedReceipt) {
     const pending = readPending(agent.metadata);
     if (!pending || "turnId" in pending) return;
     if ("accepted" in event) {
@@ -103,7 +104,9 @@ export class CompactionCancellations {
         ...pending.delivery,
         accepted: event.accepted || pending.delivery.accepted,
       };
-      await agent.setMetadata(pendingMetadata({ ...pending, delivery, retrySteer: false }));
+      // Merge only forward. A later hold may already have disabled promotion.
+      const retrySteer = event.disableRetry ? false : pending.retrySteer;
+      await agent.setMetadata(pendingMetadata({ ...pending, delivery, retrySteer }));
       return;
     }
     const { messageId, turnId } = event;

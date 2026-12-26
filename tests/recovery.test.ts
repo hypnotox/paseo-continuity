@@ -240,31 +240,52 @@ describe("action recovery on an agent snapshot", () => {
     });
   });
 
-  it("remembers a held acceptance through a lost reply, failed save and withdrawal", async () => {
+  it.each([true, false])(
+    "remembers acceptance through a lost reply, failed save and withdrawal (held %s)",
+    async (held) => {
+      const { agent, resume, observe, state, advance, send } = fixture();
+      const dispatch = agent.send;
+      const attempts = vi.spyOn(agent, "send").mockImplementation(async (text, options) => {
+        await dispatch(text, options);
+        throw new Error("lost reply");
+      });
+      await resume("notes");
+      const list = agent.queue.list;
+      agent.queue.list = async () => ({ ...(await list()), held });
+      const writes = vi.spyOn(agent, "setMetadata").mockRejectedValue(new Error("offline"));
+      observe();
+      await advance(5);
+      expect(writes).toHaveBeenCalled();
+      state.queue = [];
+      agent.queue.list = list;
+      writes.mockRestore();
+      await advance(6);
+      expect(readPending(agent.metadata)).toMatchObject({
+        kind: "resume",
+        delivery: { accepted: true },
+        retrySteer: !held,
+      });
+      await advance(35);
+      expect(attempts).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(readIssue(agent.metadata)?.message).toContain("missing from the transcript");
+    },
+  );
+
+  it("never recreates a withdrawn message after a successful send but failed acceptance write", async () => {
     const { agent, resume, observe, state, advance, send } = fixture();
     const dispatch = agent.send;
     const attempts = vi.spyOn(agent, "send").mockImplementation(async (text, options) => {
       await dispatch(text, options);
-      throw new Error("lost reply");
+      vi.spyOn(agent, "setMetadata").mockRejectedValueOnce(new Error("offline"));
     });
-    await resume("notes");
-    const list = agent.queue.list;
-    agent.queue.list = async () => ({ ...(await list()), held: true });
-    const writes = vi.spyOn(agent, "setMetadata").mockRejectedValue(new Error("offline"));
-    observe();
-    await advance(5);
-    expect(writes).toHaveBeenCalled();
+    await expect(resume("notes")).rejects.toThrow("offline");
+    expect(state.queue).toHaveLength(1);
     state.queue = [];
-    agent.queue.list = list;
-    writes.mockRestore();
-    await advance(6);
-    expect(readPending(agent.metadata)).toMatchObject({
-      kind: "resume",
-      delivery: { accepted: true },
-      retrySteer: false,
-    });
-    await advance(35);
+    observe();
+    await advance(45);
     expect(attempts).toHaveBeenCalledTimes(1);
+    expect(state.queue).toHaveLength(0);
     expect(send).toHaveBeenCalledTimes(1);
     expect(readIssue(agent.metadata)?.message).toContain("missing from the transcript");
   });

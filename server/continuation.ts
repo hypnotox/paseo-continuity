@@ -79,8 +79,12 @@ async function checkContinuation(
     agent,
     message.delivery,
     (delivery, held) =>
-      held && message.retrySteer
-        ? cancellations.disableSteerRetry(agent, { ...message, delivery })
+      delivery.accepted
+        ? cancellations.saveReceipt(agent, {
+            ...message,
+            delivery,
+            retrySteer: held ? false : message.retrySteer,
+          })
         : agent.setMetadata(pendingMetadata({ ...message, delivery })),
     Date.now(),
     () => cancellations.canSend(agent.id),
@@ -91,7 +95,7 @@ async function checkContinuation(
     message.retrySteer &&
     (result === "blocked" || (result === "held" && message.delivery.accepted))
   )
-    await cancellations.disableSteerRetry(agent, message);
+    await cancellations.saveReceipt(agent, { ...message, retrySteer: false });
   return result;
 }
 
@@ -158,7 +162,7 @@ export async function recoverContinuation(
   // A slow first steer is still dispatching. Wait until Paseo decides whether to queue it.
   if (!queue.held && !item?.held && item?.state !== "queued") return result;
   // Consume the opportunity before promotion. An uncertain reply must never cause a second interruption.
-  await cancellations.disableSteerRetry(agent, message);
+  await cancellations.saveReceipt(agent, { ...message, retrySteer: false });
   if (!soleResume(queue, agent.id, delivery.messageId) || !stillSafe()) return result;
   if (!(await isPeerTurn(agent, turnId))) return result;
 
