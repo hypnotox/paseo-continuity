@@ -289,10 +289,28 @@ export class AfterTurnCompactor {
     action: Request,
   ): Promise<(() => Promise<void>) | undefined> {
     const { agent } = context;
-    if (!(await this.#sendCompact(context, action, compactId()))) return undefined;
+    const messageId = compactId();
+    if (!(await this.#sendCompact(context, action, messageId))) return undefined;
+    // The foreground send can outlive a Stop. Defer applying it until after
+    // the send's acceptance write, while recovery still yields to this waiter.
+    const unwatch = this.#work.watchTurnEnds(agent.id, ({ turnId, outcome }) => {
+      if (outcome.kind === "canceled")
+        this.cancellations.record(agent, messageId, turnId, outcome.reason);
+    });
     return async () => {
-      if (this.#work.stopped.aborted) return;
-      await queueContinuation(agent, continueAfterCompaction(action.afterCompactMessage));
+      const canSend = () => !this.#work.stopped.aborted && !this.cancellations.has(agent.id);
+      try {
+        if (!this.#work.stopped.aborted)
+          await queueContinuation(
+            agent,
+            continueAfterCompaction(action.afterCompactMessage),
+            canSend,
+          );
+      } finally {
+        unwatch();
+        if (this.cancellations.has(agent.id))
+          await this.#work.run(agent.id, () => this.cancellations.apply(agent));
+      }
     };
   }
 

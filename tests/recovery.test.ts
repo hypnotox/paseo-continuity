@@ -43,6 +43,26 @@ function fixture() {
   return { monitor, api, agent, ref, state, work, send, report, live, observe, advance, record };
 }
 
+async function peerTurn() {
+  const test = fixture();
+  const { agent, ref, state } = test;
+  state.status = "running";
+  state.activeTurn = { turnId: "peer", startedAt: null };
+  state.timeline.push({
+    turnId: "peer",
+    text: "peer prompt",
+    messageId: "from-peer",
+    senderId: "other",
+  });
+  const permissions: string[] = [];
+  const promote = vi.fn(async () => ({ promoted: true }));
+  Object.assign(agent.queue, { promote });
+  Object.assign(agent, { pendingPermissions: permissions });
+  const attempts = vi.spyOn(agent, "send");
+  await queueContinuation(ref, "notes");
+  return { ...test, promote, permissions, attempts, id: state.queue[0]?.id ?? "" };
+}
+
 describe("action recovery on an agent snapshot", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -61,7 +81,7 @@ describe("action recovery on an agent snapshot", () => {
     expect(state.queue).toHaveLength(1);
     expect(readPending(agent.metadata)?.kind).toBe("resume");
     state.queue = [];
-    state.timeline.push({ turnId: "t", text: "next step", messageId: id });
+    state.timeline.push({ turnId: "t", text: "next step", messageId: id, senderId: agent.id });
     await advance(12);
     expect(readPending(agent.metadata)).toBeUndefined();
     expect(state.queue).toHaveLength(0);
@@ -76,6 +96,11 @@ describe("action recovery on an agent snapshot", () => {
     observe();
     await advance(45);
     expect(attempts).toHaveBeenCalledTimes(2);
+    expect(attempts.mock.calls[0]?.[1]).toMatchObject({
+      sourceAgentId: agent.id,
+      activeTurnBehavior: "steer",
+    });
+    expect(attempts.mock.calls[1]).toEqual(attempts.mock.calls[0]);
     expect(send).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ open: { type: "agent", agentId: agent.id } }),
     );
@@ -99,7 +124,7 @@ describe("action recovery on an agent snapshot", () => {
     expect(readIssue(agent.metadata)?.message).toContain("held");
     agent.queue.list = list;
     state.queue = [];
-    state.timeline.push({ turnId: "t", text: "resume notes", messageId: id });
+    state.timeline.push({ turnId: "t", text: "resume notes", messageId: id, senderId: agent.id });
     observe();
     await advance(5);
     expect(agent.metadata).toEqual({});
@@ -159,7 +184,7 @@ describe("action recovery on an agent snapshot", () => {
     expect(readPending(agent.metadata)).toBeUndefined();
   });
 
-  it("queues after an out-of-band command when a different turn is already running", async () => {
+  it("steers after an out-of-band command when a different turn is already running", async () => {
     const { record, observe, state, advance } = fixture();
     await record("compacting");
     state.timeline.push({ turnId: undefined, text: "/compact", messageId: "command" });
@@ -167,6 +192,7 @@ describe("action recovery on an agent snapshot", () => {
     observe();
     await advance(15);
     expect(state.queue.map((x) => x.text)).toEqual([expect.stringContaining("resume tests")]);
+    expect(state.queue[0]?.behavior).toBe("steer");
   });
 
   it("keeps ownership of an accepted but held item when the send response was lost", async () => {
@@ -224,7 +250,7 @@ describe("action recovery on an agent snapshot", () => {
     const { agent, ref, state } = fixture();
     await queueContinuation(ref, "next step");
     const id = state.queue[0]?.id ?? "";
-    state.timeline.push({ turnId: "t", text: "next step", messageId: id });
+    state.timeline.push({ turnId: "t", text: "next step", messageId: id, senderId: agent.id });
     expect(await pendingConflict(ref)).toContain("pending");
     state.queue = [];
     expect(await pendingConflict(ref)).toBeUndefined();
@@ -380,6 +406,7 @@ describe("action recovery on an agent snapshot", () => {
     state.timeline.push({
       turnId: "replacement",
       messageId: queued?.id ?? "",
+      senderId: agent.id,
       text: "replacement",
     });
     monitor.watch(api, agent.id, 0);
@@ -409,7 +436,12 @@ describe("action recovery on an agent snapshot", () => {
     await advance(12);
     expect(send).toHaveBeenCalledTimes(1);
     failed.mockRestore();
-    state.timeline.push({ turnId: "confirmed", text: "notes", messageId: message?.id ?? "" });
+    state.timeline.push({
+      turnId: "confirmed",
+      text: "notes",
+      messageId: message?.id ?? "",
+      senderId: agent.id,
+    });
     const confirm = work.run(agent.id, () => pendingConflict(ref));
     await advance(1);
     finish();
@@ -417,6 +449,300 @@ describe("action recovery on an agent snapshot", () => {
     await advance(1);
     expect(readPending(agent.metadata)).toBeUndefined();
     expect(readIssue(agent.metadata)).toBeUndefined();
+  });
+
+  it("preserves the original queue request when retrying a pre-upgrade resume", async () => {
+    const { agent, state, observe, advance } = fixture();
+    const id = "paseo-continuity-continue-old";
+    await agent.setMetadata({
+      "paseo-continuity": {
+        kind: "resume",
+        delivery: {
+          messageId: id,
+          text: "legacy",
+          startedAt: Date.now(),
+          attemptedAt: Date.now(),
+          accepted: false,
+          attempts: 1,
+        },
+      },
+    });
+    const send = vi.spyOn(agent, "send");
+    observe();
+    await advance(6);
+    expect(send).toHaveBeenCalledExactlyOnceWith("legacy", {
+      messageId: id,
+      activeTurnBehavior: "queue",
+    });
+    state.queue = [];
+    state.timeline.push({ turnId: "t", text: "legacy", messageId: id });
+    await advance(6);
+    expect(readPending(agent.metadata)).toBeUndefined();
+  });
+
+  it("confirms a self steer with a lost reply from its projected row without sending again", async () => {
+    const { agent, ref, observe, advance } = fixture();
+    const send = vi.spyOn(agent, "send").mockRejectedValue(new Error("lost reply"));
+    await queueContinuation(ref, "continue");
+    const id = send.mock.calls[0]?.[1]?.messageId;
+    const row = {
+      type: "tool_call",
+      callId: `paseo-agent-message:${id}`,
+      name: "agent_message",
+      status: "completed",
+      agentMessage: { event: "message", sender: { id: agent.id } },
+    };
+    const entries = [
+      { item: { ...row, name: "agent_finished" } },
+      { item: { ...row, status: "running" } },
+      { item: { ...row, callId: "paseo-agent-message:unrelated" } },
+      { item: { ...row, agentMessage: { event: "message", sender: { id: "other" } } } },
+      {
+        item: {
+          ...row,
+          agentMessage: { event: "message", sender: { id: agent.id, serverId: "other" } },
+        },
+      },
+      { item: { ...row, agentMessage: { event: "finished", sender: { id: agent.id } } } },
+    ];
+    Object.assign(agent.timeline, { refetch: async () => ({ entries }) });
+    observe();
+    await advance(1);
+    expect(readPending(agent.metadata)?.kind).toBe("resume");
+    entries.push({ item: row });
+    await advance(5);
+    expect(readPending(agent.metadata)).toBeUndefined();
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries a queued steer once during a peer turn and still waits for the exact receipt", async () => {
+    const { agent, state, observe, advance, promote, id, attempts, send } = await peerTurn();
+    const refetch = vi.spyOn(agent.timeline, "refetch");
+    observe();
+    await advance(4);
+    expect(promote).not.toHaveBeenCalled();
+    await advance(3);
+    expect(promote).toHaveBeenCalledExactlyOnceWith(id, "steer");
+    expect(refetch).toHaveBeenCalledWith({ direction: "tail", limit: 1, wholeTurns: true });
+    expect(readPending(agent.metadata)?.kind).toBe("resume");
+    state.queue = [];
+    await advance(6);
+    expect(readPending(agent.metadata)?.kind).toBe("resume");
+    state.timeline.push({
+      turnId: "replacement",
+      text: "notes",
+      messageId: id,
+      senderId: agent.id,
+    });
+    await advance(6);
+    expect(readPending(agent.metadata)).toBeUndefined();
+    expect(attempts).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("consumes the one promotion before calling Paseo even if the reply is lost and the plugin restarts", async () => {
+    const { agent, state, observe, advance, promote, work, attempts } = await peerTurn();
+    let snapshot = {};
+    promote.mockImplementation(async () => {
+      snapshot = structuredClone(agent.metadata);
+      throw new Error("lost reply");
+    });
+    observe();
+    await advance(12);
+    expect(promote).toHaveBeenCalledTimes(1);
+    work.stop();
+    state.metadata = snapshot;
+    const restart = fixture();
+    restart.monitor.watch({ agents: { ref: () => agent } } as unknown as PaseoApi, agent.id);
+    await advance(30);
+    expect(readPending(agent.metadata)).toMatchObject({
+      kind: "resume",
+      delivery: { accepted: true },
+    });
+    expect(promote).toHaveBeenCalledTimes(1);
+    expect(attempts).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    "user",
+    "mixed",
+    "self",
+    "unknown",
+    "different",
+    "autonomous",
+    "permission",
+    "another prompt",
+    "wrong sender",
+    "gap",
+    "compacting",
+  ] as const)("leaves the queued notes alone with %s input or state", async (condition) => {
+    const { agent, state, observe, advance, promote, attempts, permissions } = await peerTurn();
+    switch (condition) {
+      case "user":
+        state.timeline = [{ turnId: "peer", text: "question" }];
+        break;
+      case "mixed":
+        state.timeline.push({ turnId: "peer", text: "steered question" });
+        break;
+      case "self":
+        state.timeline = [{ turnId: "peer", text: "me", senderId: agent.id }];
+        break;
+      case "unknown":
+        state.timeline = [];
+        break;
+      case "different":
+        state.activeTurn = { turnId: "new", startedAt: null };
+        break;
+      case "autonomous":
+        state.activeTurn = { turnId: "autonomous-1", startedAt: null };
+        state.timeline = [{ turnId: "autonomous-1", text: "peer", senderId: "other" }];
+        break;
+      case "permission":
+        permissions.push("request");
+        break;
+      case "another prompt":
+        state.queue.push({ id: "human", text: "question" });
+        break;
+      case "wrong sender":
+        state.queue = state.queue.map((item) => ({
+          ...item,
+          sender: { kind: "agent_message", agentId: "other" },
+        }));
+        break;
+      case "gap":
+      case "compacting": {
+        const refetch = agent.timeline.refetch;
+        Object.assign(agent.timeline, {
+          refetch: async () => {
+            const { entries } = await refetch();
+            return condition === "gap"
+              ? { entries, gap: true }
+              : { entries: [...entries, { turnId: "peer", item: { type: "compaction" } }] };
+          },
+        });
+      }
+    }
+    observe();
+    await advance(20);
+    expect(promote).not.toHaveBeenCalled();
+    expect(attempts).toHaveBeenCalledTimes(1);
+    expect(readPending(agent.metadata)?.kind).toBe("resume");
+  });
+
+  it.each(["Stop", "queue hold", "item hold", "hold seen by a tool"] as const)(
+    "does not promote after %s even if the queue reopens",
+    async (condition) => {
+      const { agent, ref, observe, advance, monitor, api, promote } = await peerTurn();
+      const list = agent.queue.list;
+      agent.queue.list = async () => ({
+        held: condition !== "item hold" && condition !== "Stop",
+        items: (await list()).items.map((item) => ({ ...item, held: condition === "item hold" })),
+      });
+      if (condition === "Stop") await monitor.turnCanceled(api, agent.id, "peer", "stop");
+      else if (condition === "hold seen by a tool") await pendingConflict(ref);
+      else {
+        observe();
+        await advance(2);
+      }
+      agent.queue.list = list;
+      observe();
+      await advance(15);
+      expect(readPending(agent.metadata)?.kind).toBe("resume");
+      expect(promote).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    "Stop",
+    "hold",
+    "another prompt",
+    "permission",
+    "turn change",
+    "user input",
+    "shutdown",
+  ] as const)("rechecks for %s while recording the promotion", async (change) => {
+    const { agent, state, observe, advance, promote, monitor, api, work, permissions } =
+      await peerTurn();
+    const save = agent.setMetadata;
+    const duringSave = vi.spyOn(agent, "setMetadata").mockImplementationOnce(async (patch) => {
+      await save(patch);
+      switch (change) {
+        case "Stop":
+          void monitor.turnCanceled(api, agent.id, "peer", "stop");
+          break;
+        case "hold": {
+          const list = agent.queue.list;
+          agent.queue.list = async () => ({ ...(await list()), held: true });
+          break;
+        }
+        case "another prompt":
+          state.queue.unshift({ id: "human", text: "question" });
+          break;
+        case "permission":
+          permissions.push("request");
+          break;
+        case "turn change":
+          state.activeTurn = { turnId: "peer2", startedAt: null };
+          state.timeline = [{ turnId: "peer2", text: "new peer", senderId: "other" }];
+          break;
+        case "user input":
+          state.timeline.push({ turnId: "peer", text: "steered question" });
+          break;
+        case "shutdown":
+          work.stop();
+          break;
+      }
+    });
+    observe();
+    await advance(15);
+    expect(duringSave).toHaveBeenCalled();
+    expect(promote).not.toHaveBeenCalled();
+  });
+
+  it("waits while dispatching, then promotes a steer that actually fell back to the queue", async () => {
+    const { agent, observe, advance, promote, id } = await peerTurn();
+    const list = agent.queue.list;
+    agent.queue.list = async () => ({
+      held: false,
+      items: (await list()).items.map((item) => ({ ...item, state: "dispatching" })),
+    });
+    observe();
+    await advance(12);
+    expect(promote).not.toHaveBeenCalled();
+    agent.queue.list = list;
+    await advance(6);
+    expect(promote).toHaveBeenCalledExactlyOnceWith(id, "steer");
+  });
+
+  it("skips a retry when a user steers into the same turn during the history read", async () => {
+    const { agent, state, observe, advance, promote } = await peerTurn();
+    const read = agent.timeline.refetch;
+    agent.timeline.refetch = async () => {
+      const page = await read();
+      state.lastUserMessageAt = "later";
+      return page;
+    };
+    observe();
+    await advance(16);
+    expect(state.lastUserMessageAt).toBe("later");
+    expect(promote).not.toHaveBeenCalled();
+  });
+
+  it("does not override a permission that appeared during the final queue read", async () => {
+    const { agent, observe, advance, promote, permissions } = await peerTurn();
+    const read = agent.timeline.refetch;
+    agent.timeline.refetch = async () => {
+      const list = agent.queue.list;
+      agent.queue.list = async () => {
+        permissions.push("new");
+        return list();
+      };
+      return read();
+    };
+    observe();
+    await advance(16);
+    expect(permissions.length).toBeGreaterThan(0);
+    expect(promote).not.toHaveBeenCalled();
   });
 
   it("cancels its timers on shutdown", async () => {

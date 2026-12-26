@@ -143,7 +143,7 @@ For a local checkout: `omp plugin link /path/to/paseo-continuity` (or one sessio
 
 - **Injection:** In-process extension running in the `context` hook (skipping subagents), appending a transient custom message on every model call while pressure is `medium`, `high`, or `critical` (silent at `low`, and never stored in session history).
 - **Context limit:** Reads live token usage, window size, and `omp`'s exact auto-compaction threshold directly from `ctx.getContextBreakdown()` (falling back to `ctx.getContextUsage()`).
-- **Turn-end compaction:** Because Paseo runs `omp`'s `/compact` out of band (aborting active turns), the plugin waits until the agent is idle with an empty queue before sending `/compact <instructions>` (which `omp` honors), then queues the continue message.
+- **Turn-end compaction** on `omp` waits for an idle agent and an empty queue because `/compact` can abort an active turn. Continuity sends `/compact <instructions>`, which `omp` honors, then sends the resume notes behind it.
 
 </details>
 
@@ -167,7 +167,7 @@ The **context limit** is where the harness would auto-compact on its own, or the
 
 When the Paseo plugin is active, agents receive two auto-approved tools and brief system-prompt guidance:
 
-- **`compact_session({ afterCompactMessage, instructions? })`** runs native compaction after the current turn ends. The agent writes the next step and any references it needs in `afterCompactMessage`. The plugin queues these notes after the attempt even if another message arrived or the agent already resumed. Optional `instructions` guide the summary on Claude Code, Antigravity and `omp`. Codex and OpenCode expose only `afterCompactMessage`.
+- **`compact_session({ afterCompactMessage, instructions? })`** runs native compaction after the current turn ends. The agent writes the next step and any references it needs in `afterCompactMessage`. Continuity sends these notes as a message from the agent to itself. They can join a running turn even when a peer got there first. Optional `instructions` guide the summary on Claude Code, Antigravity and `omp`. Codex and OpenCode expose only `afterCompactMessage`.
 - **`handoff_session({ kickoff })`** — Waits for the turn to end and the agent to go idle, creates a fresh successor in the same workspace and under the same parent (keeping provider, model, mode, thinking level, and captured creation settings), sends the kickoff, and archives the old agent.
 
 At critical pressure, agents should prefer handoff between phases when saved state and a kickoff are enough for a fresh agent. For example, an independent verification pass can start fresh. An investigation that depends on the live session should use compaction.
@@ -229,12 +229,14 @@ Invalid JSON or missing fields are logged to hook stderr and fall back to the de
 ## Behavior and limits
 
 - **Stop** cancels a pending action when you stop the requesting turn. Once compaction is underway, an already dispatched `omp` follow-up can still run. If the plugin was offline when you stopped a turn, it may see a normal completion on recovery.
-- **User messages take precedence on handoff.** A queued or steered message before kickoff cancels the pending handoff so the original agent can respond. On Claude Code, Antigravity, and OpenCode, earlier messages keep their place ahead of compaction and the follow-up. On Codex and `omp`, a message arriving before the agent goes quiet cancels compaction with a notice.
+- **User messages take precedence on handoff.** A queued or steered message before kickoff cancels the pending handoff so the original agent can respond. On Claude Code, Antigravity and OpenCode, earlier messages keep their place ahead of the compaction command. On Codex and `omp`, a message arriving before the agent goes quiet cancels compaction with a notice.
 - **No handoff with open subagents:** `handoff_session` refuses while non-archived subagents exist (archiving the parent would archive or detach them) and points the agent to `compact_session`.
 - **Pre-existing agents on handoff:** System prompt, MCP servers, and tool policy are captured when an agent is created (`agent.create.before`), so agents created before the plugin was installed hand off without those settings. Captured settings are stored in agent metadata, which is readable through the daemon API (including any credentials in MCP server definitions). Provider options and launch environment are not carried over.
 - **Compaction failures:** Failed compactions can still look complete in Paseo on Claude Code, Antigravity and OpenCode, so the post-compaction message is neutral and tells the agent how to recognize if compaction did not run.
 - **Codex race recovery:** If `/compact` interrupts a user prompt just as it starts, the plugin resends its text after compaction and flags missing images. A visible Stop or held queue suppresses recovery. Paseo can report a Stop as an interruption without a held queue, so in rare cases the plugin may resend a stopped prompt.
-- **Resume delivery** is confirmed when the message appears in Paseo's transcript and has left its queue. Paseo stores pending resume notes in agent metadata. The plugin retries a failed send once with the same ID and warns you if delivery stalls or cannot be verified. It never forces a held queue to run. After a reload, recovery starts on the next agent open, turn start, turn end or stats subscription.
+- **Resume order** depends on Paseo and the provider. A peer can start the next turn before Continuity sends the notes. If they stay queued for at least five seconds during a turn started by a peer, Continuity can retry steering once. If steering still fails, Paseo can interrupt that turn to deliver the notes.
+- **Retry limits** protect your work. Continuity skips the retry if it sees a Stop, a held queue, another queued prompt, a pending permission, or user input in the turn. It also skips the retry if it cannot verify who started the turn. Paseo can still act on the retry if Stop or new input arrives between the final check and the request.
+- **Resume delivery** is confirmed when the exact message appears in Paseo's transcript and has left its queue. Paseo stores pending notes in agent metadata. Continuity can retry an unconfirmed send once with the same ID. It warns you if delivery stalls or cannot be verified. After a reload, recovery starts on the next agent open, turn start, turn end or stats subscription.
 - **Project state** belongs in the project. Before either action the agent should save decisions and progress where a fresh session can find them.
 
 ## Development

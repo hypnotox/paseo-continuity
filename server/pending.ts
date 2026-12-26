@@ -34,6 +34,7 @@ const actionSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("resume"),
     commandId: z.string().optional(),
+    retrySteer: z.boolean().optional(),
     delivery: deliverySchema,
   }),
   z.object({

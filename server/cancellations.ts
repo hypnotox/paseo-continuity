@@ -71,7 +71,11 @@ export class CompactionCancellations {
         (item) => item.id === delivery.messageId,
       );
       await agent.setMetadata(
-        pendingMetadata(queued ? { ...pending, delivery: { ...delivery, accepted: true } } : null),
+        pendingMetadata(
+          queued
+            ? { ...pending, retrySteer: false, delivery: { ...delivery, accepted: true } }
+            : null,
+        ),
       );
       return;
     }

@@ -365,12 +365,18 @@ describe("settleCompaction", () => {
     expect(texts(agent)).toEqual(["a user message", expect.stringContaining("resume tests")]);
   });
 
-  it("queues behind a turn Paseo already started after compaction", async () => {
+  it("steers the resume notes into a turn Paseo already started after compaction", async () => {
     const agent = await compactionRunning();
     endCompaction(agent, []);
     agent.state.activeTurn = { turnId: "turn-user", startedAt: null };
+    const send = vi.spyOn(agent, "send");
     await settleCompaction(asAgent(agent), COMPACT_TURN, new CompactionCancellations());
     expect(texts(agent)).toEqual([expect.stringContaining("resume tests")]);
+    expect(send).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("resume tests"), {
+      activeTurnBehavior: "steer",
+      sourceAgentId: agent.id,
+      messageId: expect.stringMatching(/^paseo-continuity-continue-/),
+    });
   });
 
   it("also follows up when a message was steered into the compaction turn", async () => {

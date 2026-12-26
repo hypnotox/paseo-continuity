@@ -57,3 +57,32 @@ export function inputTime(
   }
   return undefined;
 }
+
+/** A replacement can interrupt work. Require a peer to have started the whole current turn,
+ * and check for other input even after the first model output. */
+export async function isPeerTurn(agent: Pick<PaseoAgentHandle, "id" | "timeline">, turnId: string) {
+  const page = await agent.timeline.refetch({ direction: "tail", limit: 1, wholeTurns: true });
+  if (page.error || page.gap || page.reset || page.staleCursor || page.hasNewer) return false;
+  return (
+    page.entries.length > 0 &&
+    page.entries.every((entry, index) => {
+      if (entry.turnId !== turnId) return false;
+      const { item } = entry;
+      if (item.type === "tool_call" && item.name === "agent_message") {
+        return (
+          item.callId.startsWith("paseo-agent-message:") &&
+          item.status === "completed" &&
+          item.agentMessage?.event === "message" &&
+          item.agentMessage.sender.id !== agent.id
+        );
+      }
+      if (index === 0 || isDelivered(item)) return false;
+      return (
+        item.type === "assistant_message" ||
+        item.type === "reasoning" ||
+        item.type === "todo" ||
+        item.type === "tool_call"
+      );
+    })
+  );
+}

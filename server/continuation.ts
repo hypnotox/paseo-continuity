@@ -4,8 +4,10 @@ import { clearIssue } from "./notifications.ts";
 import type { PaseoAgentHandle } from "./paseo-types.ts";
 import { OWN_MESSAGE_PREFIX, type PendingAction, pendingMetadata, readPending } from "./pending.ts";
 import { findTimelineRows } from "./timeline.ts";
+import { isPeerTurn } from "./turn-input.ts";
 
 type ResumeAgent = DeliveryAgent & Pick<PaseoAgentHandle, "metadata" | "setMetadata">;
+type Resume = Extract<PendingAction, { kind: "resume" }>;
 
 export async function rememberInterruption(
   agent: Pick<PaseoAgentHandle, "metadata" | "setMetadata">,
@@ -51,20 +53,19 @@ export async function resumeText(
 /** Replace the command with a resumable delivery in one metadata write. */
 export async function queueContinuation(agent: ResumeAgent, text: string, canSend?: () => boolean) {
   const command = readPending(agent.metadata);
+  // Codex can still be compacting at the timeout. Leave that turn undisturbed.
+  const route = agent.activeTurn?.turnId.startsWith("autonomous-") ? "queue" : "self";
   const message = {
     kind: "resume" as const,
-    delivery: newDelivery("continue", text),
+    delivery: newDelivery("continue", text, route),
+    retrySteer: route === "self",
     ...(command && "messageId" in command ? { commandId: command.messageId } : {}),
   };
   await agent.setMetadata(pendingMetadata(message));
   await checkContinuation(agent, message, canSend);
 }
 
-export async function checkContinuation(
-  agent: ResumeAgent,
-  message: Extract<PendingAction, { kind: "resume" }>,
-  canSend?: () => boolean,
-) {
+async function checkContinuation(agent: ResumeAgent, message: Resume, canSend?: () => boolean) {
   const result = await deliver(
     agent,
     message.delivery,
@@ -73,5 +74,81 @@ export async function checkContinuation(
     canSend,
   );
   if (result === "confirmed") await agent.setMetadata({ ...pendingMetadata(null), ...clearIssue });
+  if (message.retrySteer && (result === "held" || result === "blocked")) {
+    const delivery = result === "held" ? { ...message.delivery, accepted: true } : message.delivery;
+    await agent.setMetadata(pendingMetadata({ ...message, delivery, retrySteer: false }));
+  }
+  return result;
+}
+
+const STEER_GRACE_MS = 5000;
+
+function canPromote(agent: PaseoAgentHandle, turnId: string) {
+  return (
+    !agent.archivedAt &&
+    agent.status === "running" &&
+    agent.activeTurn?.turnId === turnId &&
+    !turnId.startsWith("autonomous-") &&
+    agent.pendingPermissions?.length === 0
+  );
+}
+
+// Promotion can release a held queue and dispatch other items in the same batch.
+function soleResume(
+  queue: Awaited<ReturnType<DeliveryAgent["queue"]["list"]>>,
+  agentId: string,
+  messageId: string,
+) {
+  const [item] = queue.items;
+  return (
+    !queue.held &&
+    queue.items.length === 1 &&
+    item?.id === messageId &&
+    !item.held &&
+    item.state === "queued" &&
+    item.sender.kind === "agent_message" &&
+    item.sender.agentId === agentId &&
+    item.sender.serverId === undefined
+  );
+}
+
+/** Paseo can quietly downgrade an agent steer to a queue entry. After one grace
+ * period the monitor may promote that same item, which can replace a peer turn
+ * if steering still fails. Only the normal receipt check can confirm it. */
+export async function recoverContinuation(
+  agent: PaseoAgentHandle,
+  message: Resume,
+  canSend: () => boolean,
+) {
+  const result = await checkContinuation(agent, message, canSend);
+  const { delivery } = message;
+  const turnId = agent.activeTurn?.turnId;
+  if (
+    result !== "waiting" ||
+    !message.retrySteer ||
+    delivery.route !== "self" ||
+    !delivery.accepted ||
+    !turnId ||
+    Date.now() - delivery.attemptedAt < STEER_GRACE_MS ||
+    !canSend()
+  )
+    return result;
+
+  const userMessageAt = agent.current()?.lastUserMessageAt;
+  const stillSafe = () =>
+    canSend() && canPromote(agent, turnId) && agent.current()?.lastUserMessageAt === userMessageAt;
+  const queue = await agent.queue.list();
+  const item = queue.items.find((candidate) => candidate.id === delivery.messageId);
+  // A slow first steer is still dispatching. Wait until Paseo decides whether to queue it.
+  if (!queue.held && !item?.held && item?.state !== "queued") return result;
+  // Consume the opportunity before promotion. An uncertain reply must never cause a second interruption.
+  await agent.setMetadata(pendingMetadata({ ...message, retrySteer: false }));
+  if (!soleResume(queue, agent.id, delivery.messageId) || !stillSafe()) return result;
+  if (!(await isPeerTurn(agent, turnId))) return result;
+
+  await agent.refresh();
+  const latest = await agent.queue.list();
+  if (soleResume(latest, agent.id, delivery.messageId) && stillSafe())
+    await agent.queue.promote(delivery.messageId, "steer");
   return result;
 }

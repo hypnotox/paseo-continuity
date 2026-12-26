@@ -9,11 +9,12 @@ export interface Queued {
   readonly behavior?: string | undefined;
 }
 
-/** A timeline row as the fake returns it: a user message in a turn. */
+/** A user message or a projected agent message in a turn. */
 interface TimelineMessage {
   readonly turnId: string | undefined;
   readonly text: string;
   readonly messageId?: string;
+  readonly senderId?: string;
   readonly images?: readonly unknown[];
 }
 
@@ -87,6 +88,7 @@ export function fakeAgent(id = "old-agent") {
         messageId?: string;
         attachments?: Queued["attachments"];
         activeTurnBehavior?: string;
+        sourceAgentId?: string;
       },
     ) => {
       nextId += 1;
@@ -95,6 +97,9 @@ export function fakeAgent(id = "old-agent") {
         text,
         attachments: options?.attachments,
         behavior: options?.activeTurnBehavior,
+        ...(options?.sourceAgentId
+          ? { sender: { kind: "agent_message" as const, agentId: options.sourceAgentId } }
+          : {}),
       });
       notify();
     },
@@ -120,12 +125,24 @@ export function fakeAgent(id = "old-agent") {
       refetch: async () => ({
         entries: state.timeline.map((message) => ({
           turnId: message.turnId,
-          item: {
-            type: "user_message" as const,
-            text: message.text,
-            messageId: message.messageId,
-            images: message.images,
-          },
+          item: message.senderId
+            ? {
+                type: "tool_call" as const,
+                callId: `paseo-agent-message:${message.messageId}`,
+                name: "agent_message",
+                status: "completed" as const,
+                agentMessage: {
+                  event: "message" as const,
+                  sender: { id: message.senderId },
+                  text: message.text,
+                },
+              }
+            : {
+                type: "user_message" as const,
+                text: message.text,
+                messageId: message.messageId,
+                images: message.images,
+              },
         })),
       }),
     },

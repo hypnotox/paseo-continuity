@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { AgentToolResult, PluginTurnOutcome } from "@getpaseo/plugin/server";
 import { errorMessage } from "paseo-plugin-core";
 import type { TurnActionCancellation } from "../shared/guidance.ts";
-import { type DeliveryAgent, findUserMessage } from "./delivery.ts";
+import { type DeliveryAgent, findDelivery } from "./delivery.ts";
 import { clearIssue } from "./notifications.ts";
 import type { PaseoAgentHandle, PaseoAgentQueueItem } from "./paseo-types.ts";
 import {
@@ -52,7 +52,7 @@ const NOUNS: Readonly<Record<PendingAction["kind"], string>> = {
  * when the agent may record one. Each agent has one pending action at a time.
  */
 export async function pendingConflict(
-  agent: Pick<DeliveryAgent, "queue" | "timeline" | "activeTurn"> &
+  agent: Pick<DeliveryAgent, "id" | "queue" | "timeline" | "activeTurn"> &
     Pick<PaseoAgentHandle, "metadata" | "setMetadata">,
 ): Promise<string | undefined> {
   const transfer = readTransfer(agent.metadata);
@@ -62,12 +62,13 @@ export async function pendingConflict(
   if (existing === undefined || !isLive(agent, existing)) return undefined;
   // omp can dispatch before its send returns. Do not release the slot until the final write.
   if (existing.kind === "resume" && existing.delivery.accepted) {
-    const { messageId, startedAt } = existing.delivery;
+    const { messageId } = existing.delivery;
     const queue = await agent.queue.list();
-    if (
-      !queue.items.some((item) => item.id === messageId) &&
-      (await findUserMessage(agent.timeline, messageId, startedAt))
-    ) {
+    const queued = queue.items.find((item) => item.id === messageId);
+    if (existing.retrySteer && (queue.held || queued?.held)) {
+      await agent.setMetadata(pendingMetadata({ ...existing, retrySteer: false }));
+    }
+    if (!queued && (await findDelivery(agent, existing.delivery))) {
       await agent.setMetadata({ ...pendingMetadata(null), ...clearIssue });
       return undefined;
     }

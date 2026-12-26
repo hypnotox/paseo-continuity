@@ -1,7 +1,7 @@
 import type { PluginNotifications } from "@getpaseo/plugin/server";
 import type { AfterTurnCompactor } from "./after-turn-compaction.ts";
 import type { AgentWork } from "./agent-work.ts";
-import { checkContinuation, queueContinuation, resumeText } from "./continuation.ts";
+import { queueContinuation, recoverContinuation, resumeText } from "./continuation.ts";
 import { findUserMessage } from "./delivery.ts";
 import type { HandoffCoordinator } from "./handoff.ts";
 import { type AlertRetry, alertUser, retryAlert } from "./notifications.ts";
@@ -131,6 +131,7 @@ export class ActionRecovery {
   ): Promise<number | AlertRetry | undefined> {
     await agent.refresh();
     if (this.#work.stopped.aborted || agent.archivedAt) return;
+    if (this.#compactor.isFinishing(agent.id)) return 5000;
     if (this.#compactor.cancellations.has(agent.id)) {
       await this.#compactor.cancellations.apply(agent);
       return 1000;
@@ -139,7 +140,6 @@ export class ActionRecovery {
       return checkTransfer(paseo, agent, this.#notifications, this.#work.stopped);
     const pending = readPending(agent.metadata);
     if (!pending) return retryAlert(agent, this.#notifications);
-    if (this.#compactor.isFinishing(agent.id)) return 5000;
     if ("turnId" in pending) {
       // Only a successful turn-end event can authorize an interrupting command or a handoff.
       if (agent.activeTurn?.turnId === pending.turnId) return 10000;
@@ -157,7 +157,7 @@ export class ActionRecovery {
       );
     }
     if (pending.kind === "resume") {
-      const result = await checkContinuation(
+      const result = await recoverContinuation(
         agent,
         pending,
         () => !this.#work.stopped.aborted && !this.#compactor.cancellations.has(agent.id),

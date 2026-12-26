@@ -313,6 +313,41 @@ describe("AfterTurnCompactor.settle (Codex)", () => {
     expect(codex.state.metadata[PENDING]).toBeUndefined();
   });
 
+  it("steers into a peer turn that won the race and retains the pending receipt", async () => {
+    const codex = fakeCodex();
+    await requested(codex);
+    codex.endTurn();
+    const settled = codex.compactor.settle(codex.context, TURN, completed);
+    await drain();
+    codex.state.queue = [];
+    codex.state.activeTurn = { turnId: "peer", startedAt: null };
+    codex.turnEnds(COMPACTION_TURN, completed);
+    await settled;
+    expect(codex.state.queue).toEqual([
+      expect.objectContaining({
+        text: expect.stringContaining("resume tests"),
+        behavior: "steer",
+        sender: { kind: "agent_message", agentId: codex.agent.id },
+      }),
+    ]);
+    expect(codex.state.metadata[PENDING]).toMatchObject({
+      kind: "resume",
+      delivery: { messageId: codex.state.queue[0]?.id, accepted: true },
+    });
+  });
+
+  it("keeps notes out of a still-running autonomous compaction at the timeout", async () => {
+    const codex = fakeCodex();
+    await requested(codex);
+    codex.endTurn();
+    codex.context.pause = async (ms) => {
+      if (ms > 60_000) codex.state.activeTurn = { turnId: COMPACTION_TURN, startedAt: null };
+    };
+    await codex.compactor.settle(codex.context, TURN, completed);
+    expect(codex.state.queue[1]?.behavior).toBe("queue");
+    expect(codex.state.queue[1]?.sender).toBeUndefined();
+  });
+
   it("remembers a pending resume until the transcript confirms it, including with a peer queued", async () => {
     const codex = fakeCodex();
     await requested(codex);
@@ -510,7 +545,7 @@ describe("AfterTurnCompactor.settle (Codex)", () => {
 });
 
 describe("AfterTurnCompactor.settle (omp)", () => {
-  it("sends /compact with instructions once quiet, then queues the continue message without repeating them", async () => {
+  it("sends /compact with instructions once quiet, then steers the notes without repeating them", async () => {
     const omp = fakeAfterTurn("omp");
     await requested(omp, "preserve the decision");
     omp.endTurn();
@@ -522,7 +557,10 @@ describe("AfterTurnCompactor.settle (omp)", () => {
     expect(continued).toMatch(/^<inserted-context source="paseo-continuity\/compact">/);
     expect(continued).not.toContain("preserve the decision");
     expect(continued).toContain("resume tests");
-    expect(omp.state.queue[1]?.behavior).toBe("queue");
+    expect(omp.state.queue[1]).toMatchObject({
+      behavior: "steer",
+      sender: { kind: "agent_message", agentId: omp.agent.id },
+    });
     expect(omp.state.metadata[PENDING]).toMatchObject({
       kind: "resume",
       delivery: { accepted: true },
@@ -572,6 +610,23 @@ describe("AfterTurnCompactor.settle (omp)", () => {
     expect(omp.texts()).toEqual([]);
   });
 
+  it("remembers Stop while omp is still sending the notes outside the work chain", async () => {
+    const omp = fakeAfterTurn("omp");
+    await requested(omp);
+    omp.endTurn();
+    const send = omp.agent.send;
+    omp.agent.send = async (text, options) => {
+      await send(text, options);
+      if (options?.sourceAgentId) omp.turnEnds("peer", { kind: "canceled", reason: "stop" });
+    };
+    await omp.compactor.settle(omp.context, TURN, completed);
+    expect(omp.state.metadata[PENDING]).toMatchObject({
+      kind: "resume",
+      retrySteer: false,
+      delivery: { accepted: true },
+    });
+  });
+
   it("keeps ownership of an omp delivery until its send has finished", async () => {
     const omp = fakeAfterTurn("omp");
     await requested(omp);
@@ -582,9 +637,14 @@ describe("AfterTurnCompactor.settle (omp)", () => {
     });
     const send = omp.agent.send;
     omp.agent.send = async (text, options) => {
-      if (options?.activeTurnBehavior !== "queue") return send(text, options);
+      if (!options?.messageId?.startsWith("paseo-continuity-continue-")) return send(text, options);
       omp.state.queue = [];
-      omp.state.timeline.push({ turnId: "next", text, messageId: options.messageId ?? "" });
+      omp.state.timeline.push({
+        turnId: "next",
+        text,
+        messageId: options.messageId,
+        senderId: omp.agent.id,
+      });
       omp.state.activeTurn = { turnId: "next", startedAt: null };
       omp.state.status = "running";
       await reply;
