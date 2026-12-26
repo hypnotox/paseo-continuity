@@ -63,6 +63,25 @@ export function inputTime(
 export async function isPeerTurn(agent: Pick<PaseoAgentHandle, "id" | "timeline">, turnId: string) {
   const page = await agent.timeline.refetch({ direction: "tail", limit: 1, wholeTurns: true });
   if (page.error || page.gap || page.reset || page.staleCursor || page.hasNewer) return false;
+  // An untagged plugin row can split a whole-turn page just before a steered
+  // peer message. Require a definite boundary before treating it as the start.
+  if (page.hasOlder) {
+    const cursor = page.startCursor;
+    if (!cursor) return false;
+    const prior = await agent.timeline.refetch({ direction: "before", cursor, limit: 1 });
+    const previousTurn = prior.entries.at(-1)?.turnId;
+    if (
+      prior.error ||
+      prior.gap ||
+      prior.reset ||
+      prior.staleCursor ||
+      prior.endCursor?.epoch !== cursor.epoch ||
+      prior.endCursor.seq >= cursor.seq ||
+      !previousTurn ||
+      previousTurn === turnId
+    )
+      return false;
+  }
   return (
     page.entries.length > 0 &&
     page.entries.every((entry, index) => {

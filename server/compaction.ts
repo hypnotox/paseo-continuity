@@ -32,9 +32,10 @@ export async function requestCompaction(
   provider: string,
   input: CompactInput,
   signal: AbortSignal,
+  cancellations: CompactionCancellations,
 ): Promise<AgentToolResult> {
   await agent.refresh();
-  const conflict = await pendingConflict(agent);
+  const conflict = await pendingConflict(agent, cancellations);
   if (conflict !== undefined) return refusal(conflict);
   const stopped = () => refusal("The turn was stopped, so compaction was not queued.");
   if (signal.aborted) return stopped();
@@ -88,7 +89,7 @@ export async function settleCompaction(
   await queueContinuation(
     agent,
     continueAfterCompaction(pending.afterCompactMessage),
-    () => !cancellations.has(agent.id),
+    cancellations,
   );
 }
 
@@ -118,7 +119,13 @@ export function compactTool(provider: string, afterTurn: AfterTurnCompactor, wor
         return afterTurn.request(paseoCompactionContext(paseo, agent), input, signal);
       }
       return work.run(agent.id, () =>
-        requestCompaction(paseo.agents.ref(agent.id), agent.provider, input, signal),
+        requestCompaction(
+          paseo.agents.ref(agent.id),
+          agent.provider,
+          input,
+          signal,
+          work.cancellations,
+        ),
       );
     },
   });

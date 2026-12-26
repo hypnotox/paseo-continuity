@@ -1,4 +1,5 @@
 import type { PluginTurnOutcome } from "@getpaseo/plugin/server";
+import { CompactionCancellations } from "./cancellations.ts";
 
 /** One turn end as the `agent.turn.after` hook reports it. */
 export interface TurnEnd {
@@ -19,6 +20,8 @@ export class AgentWork {
   readonly #chains = new Map<string, Promise<void>>();
   readonly #listeners = new Map<string, Set<(end: TurnEnd) => void>>();
   readonly #stop = new AbortController();
+  /** Tool requests, turn hooks and recovery must all remember the same observed holds. */
+  readonly cancellations = new CompactionCancellations(this.stopped);
 
   /** Aborts when the plugin stops, so waiting tasks end without acting. */
   get stopped(): AbortSignal {

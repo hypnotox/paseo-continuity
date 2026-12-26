@@ -138,11 +138,7 @@ function registerContinuity(server: PluginServerContext) {
       case "compact":
         work
           .run(agent.id, () =>
-            settleCompaction(
-              paseo.agents.ref(agent.id),
-              turnId,
-              afterTurnCompactions.cancellations,
-            ),
+            settleCompaction(paseo.agents.ref(agent.id), turnId, work.cancellations),
           )
           .catch(report);
         return;

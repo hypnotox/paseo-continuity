@@ -1,7 +1,7 @@
 import { rememberInterruption } from "./continuation.ts";
 import { type DeliveryAgent, findUserMessage } from "./delivery.ts";
 import type { PaseoAgentHandle } from "./paseo-types.ts";
-import { pendingMetadata, readPending } from "./pending.ts";
+import { type PendingAction, pendingMetadata, readPending } from "./pending.ts";
 
 type Agent = Pick<PaseoAgentHandle, "id" | "metadata" | "refresh" | "setMetadata"> &
   Pick<DeliveryAgent, "timeline"> & {
@@ -11,16 +11,26 @@ type Agent = Pick<PaseoAgentHandle, "id" | "metadata" | "refresh" | "setMetadata
 interface Cancellation {
   readonly messageId: string;
   readonly turnId: string | null;
-  readonly stopped: Promise<boolean | undefined>;
+  readonly hold: Promise<{ queue: boolean; items: readonly string[] } | undefined>;
+}
+
+type Resume = Extract<PendingAction, { kind: "resume" }>;
+interface UnsavedRetryDecision {
+  readonly messageId: string;
+  readonly accepted: boolean;
 }
 
 /** Sample at the hook, before waiting for the agent. A later prompt can release a Stop hold. */
-function interruptionHeld(agent: Agent) {
+function interruptionHeld(agent: Agent): Cancellation["hold"] {
+  // A command may have become a resume by the time the hook is applied.
   return agent.queue
     .list()
     .catch(() => agent.queue.list())
     .then(
-      ({ held }) => held,
+      ({ held, items }) => ({
+        queue: held,
+        items: items.filter((item) => item.held).map((item) => item.id),
+      }),
       () => undefined,
     );
 }
@@ -31,17 +41,41 @@ function interruptionHeld(agent: Agent) {
  * after its effects have been saved or the matching action is already gone.
  */
 export class CompactionCancellations {
-  readonly #events = new Map<string, Cancellation[]>();
+  readonly #events = new Map<string, (Cancellation | UnsavedRetryDecision)[]>();
+  readonly #stopped: AbortSignal;
+
+  constructor(stopped: AbortSignal) {
+    this.#stopped = stopped;
+  }
+
+  canSend(agentId: string) {
+    return !this.#stopped.aborted && !this.has(agentId);
+  }
+
+  /** Remember the decision across a failed write, even if the queue reopens. */
+  async disableSteerRetry(agent: Pick<Agent, "id" | "setMetadata">, message: Resume) {
+    try {
+      await agent.setMetadata(pendingMetadata({ ...message, retrySteer: false }));
+    } catch (error) {
+      const { messageId, accepted } = message.delivery;
+      this.#enqueue(agent.id, { messageId, accepted });
+      throw error;
+    }
+  }
+
+  #enqueue(agentId: string, event: Cancellation | UnsavedRetryDecision) {
+    const events = this.#events.get(agentId) ?? [];
+    events.push(event);
+    this.#events.set(agentId, events);
+  }
 
   record(agent: Agent, messageId: string, turnId: string | null, reason: string | undefined) {
     const interrupted = reason === "interrupted" && turnId && !turnId.startsWith("autonomous-");
-    const events = this.#events.get(agent.id) ?? [];
-    events.push({
+    this.#enqueue(agent.id, {
       messageId,
       turnId,
-      stopped: interrupted ? interruptionHeld(agent) : Promise.resolve(true),
+      hold: interrupted ? interruptionHeld(agent) : Promise.resolve({ queue: true, items: [] }),
     });
-    this.#events.set(agent.id, events);
   }
 
   has(agentId: string) {
@@ -60,13 +94,24 @@ export class CompactionCancellations {
     this.#events.delete(agent.id);
   }
 
-  async #applyOne(agent: Agent, { messageId, turnId, stopped }: Cancellation) {
+  async #applyOne(agent: Agent, event: Cancellation | UnsavedRetryDecision) {
     const pending = readPending(agent.metadata);
     if (!pending || "turnId" in pending) return;
+    if ("accepted" in event) {
+      if (pending.kind !== "resume" || pending.delivery.messageId !== event.messageId) return;
+      const delivery = {
+        ...pending.delivery,
+        accepted: event.accepted || pending.delivery.accepted,
+      };
+      await agent.setMetadata(pendingMetadata({ ...pending, delivery, retrySteer: false }));
+      return;
+    }
+    const { messageId, turnId } = event;
     if (pending.kind === "resume") {
       const { delivery, commandId } = pending;
       if (messageId !== delivery.messageId && messageId !== commandId) return;
-      if ((await stopped) === false) return;
+      const hold = await event.hold;
+      if (hold && !hold.queue && !hold.items.includes(delivery.messageId)) return;
       const queued = (await agent.queue.list()).items.some(
         (item) => item.id === delivery.messageId,
       );
@@ -80,7 +125,7 @@ export class CompactionCancellations {
       return;
     }
     if (pending.messageId !== messageId) return;
-    const stop = (await stopped) ?? (await agent.queue.list()).held;
+    const stop = (await event.hold)?.queue ?? (await agent.queue.list()).held;
     if (pending.kind === "compact") {
       if (!stop) {
         // An interrupting message can release a waiting command. Only the

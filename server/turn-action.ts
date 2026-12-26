@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { AgentToolResult, PluginTurnOutcome } from "@getpaseo/plugin/server";
 import { errorMessage } from "paseo-plugin-core";
 import type { TurnActionCancellation } from "../shared/guidance.ts";
+import type { CompactionCancellations } from "./cancellations.ts";
 import { type DeliveryAgent, findDelivery } from "./delivery.ts";
 import { clearIssue } from "./notifications.ts";
 import type { PaseoAgentHandle, PaseoAgentQueueItem } from "./paseo-types.ts";
@@ -54,6 +55,7 @@ const NOUNS: Readonly<Record<PendingAction["kind"], string>> = {
 export async function pendingConflict(
   agent: Pick<DeliveryAgent, "id" | "queue" | "timeline" | "activeTurn"> &
     Pick<PaseoAgentHandle, "metadata" | "setMetadata">,
+  cancellations: CompactionCancellations,
 ): Promise<string | undefined> {
   const transfer = readTransfer(agent.metadata);
   if (transfer)
@@ -66,7 +68,7 @@ export async function pendingConflict(
     const queue = await agent.queue.list();
     const queued = queue.items.find((item) => item.id === messageId);
     if (existing.retrySteer && (queue.held || queued?.held)) {
-      await agent.setMetadata(pendingMetadata({ ...existing, retrySteer: false }));
+      await cancellations.disableSteerRetry(agent, existing);
     }
     if (!queued && (await findDelivery(agent, existing.delivery))) {
       await agent.setMetadata({ ...pendingMetadata(null), ...clearIssue });
@@ -83,6 +85,7 @@ export async function pendingConflict(
 export async function beginTurnAction(
   agent: TurnActionAgent,
   noun: string,
+  cancellations: CompactionCancellations,
 ): Promise<{ readonly turnId: string } | { readonly refusal: string }> {
   await agent.refresh();
   const turnId = agent.activeTurn?.turnId;
@@ -91,7 +94,7 @@ export async function beginTurnAction(
       refusal: `Paseo did not report the running turn, so the ${noun} cannot be scheduled.`,
     };
   }
-  const conflict = await pendingConflict(agent);
+  const conflict = await pendingConflict(agent, cancellations);
   return conflict === undefined ? { turnId } : { refusal: conflict };
 }
 

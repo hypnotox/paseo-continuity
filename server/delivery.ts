@@ -84,7 +84,7 @@ export type DeliveryResult =
 export async function deliver(
   agent: DeliveryAgent,
   message: Delivery,
-  save: (next: Delivery) => Promise<void>,
+  save: (next: Delivery, held?: boolean) => Promise<void>,
   now = Date.now(),
   canSend: () => boolean = () => true,
 ): Promise<DeliveryResult> {
@@ -92,8 +92,9 @@ export async function deliver(
   const { held, items } = await agent.queue.list();
   const queued = items.find((item) => item.id === messageId);
   if (queued) {
-    if (!accepted) await save({ ...message, accepted: true });
-    if (held || queued.held) return "held";
+    const onHold = held || queued.held;
+    if (!accepted) await save({ ...message, accepted: true }, onHold);
+    if (onHold) return "held";
     const timeout = agent.activeTurn ? 15 * 60_000 : 60_000;
     return now - attemptedAt >= timeout ? "stalled" : "waiting";
   }

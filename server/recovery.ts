@@ -37,7 +37,7 @@ export class ActionRecovery {
   readonly #work: AgentWork;
   readonly #report: (error: unknown) => void;
   readonly #notifications: PluginNotifications;
-  readonly #compactor: Pick<AfterTurnCompactor, "isFinishing" | "cancellations">;
+  readonly #compactor: Pick<AfterTurnCompactor, "isFinishing">;
   readonly #handoffs: Pick<HandoffCoordinator, "unwatch">;
   readonly #checks = new Map<string, Check>();
 
@@ -45,7 +45,7 @@ export class ActionRecovery {
     work: AgentWork,
     report: (error: unknown) => void,
     notifications: PluginNotifications,
-    compactor: Pick<AfterTurnCompactor, "isFinishing" | "cancellations">,
+    compactor: Pick<AfterTurnCompactor, "isFinishing">,
     handoffs: Pick<HandoffCoordinator, "unwatch">,
   ) {
     this.#work = work;
@@ -76,8 +76,8 @@ export class ActionRecovery {
     if (this.#work.stopped.aborted) return;
     const agent = paseo.agents.ref(agentId);
     const id = pending.kind === "resume" ? pending.delivery.messageId : pending.messageId;
-    this.#compactor.cancellations.record(agent, id, turnId, reason);
-    await this.#work.run(agentId, () => this.#compactor.cancellations.apply(agent));
+    this.#work.cancellations.record(agent, id, turnId, reason);
+    await this.#work.run(agentId, () => this.#work.cancellations.apply(agent));
   }
 
   watch(paseo: PaseoApi, agentId: string, delayMs = 1000): void {
@@ -132,8 +132,8 @@ export class ActionRecovery {
     await agent.refresh();
     if (this.#work.stopped.aborted || agent.archivedAt) return;
     if (this.#compactor.isFinishing(agent.id)) return 5000;
-    if (this.#compactor.cancellations.has(agent.id)) {
-      await this.#compactor.cancellations.apply(agent);
+    if (this.#work.cancellations.has(agent.id)) {
+      await this.#work.cancellations.apply(agent);
       return 1000;
     }
     if (readTransfer(agent.metadata))
@@ -157,11 +157,7 @@ export class ActionRecovery {
       );
     }
     if (pending.kind === "resume") {
-      const result = await recoverContinuation(
-        agent,
-        pending,
-        () => !this.#work.stopped.aborted && !this.#compactor.cancellations.has(agent.id),
-      );
+      const result = await recoverContinuation(agent, pending, this.#work.cancellations);
       if (result === "confirmed") return;
       if (result === "waiting") return agent.activeTurn && pending.delivery.accepted ? 5000 : 1500;
       const queued = result === "stalled" || result === "held";
@@ -211,12 +207,8 @@ export class ActionRecovery {
       return 5000;
     }
     const text = await resumeText(agent, pending);
-    if (!this.#work.stopped.aborted && !this.#compactor.cancellations.has(agent.id))
-      await queueContinuation(
-        agent,
-        text,
-        () => !this.#work.stopped.aborted && !this.#compactor.cancellations.has(agent.id),
-      );
+    if (this.#work.cancellations.canSend(agent.id))
+      await queueContinuation(agent, text, this.#work.cancellations);
     return 1500;
   }
 }

@@ -3,7 +3,6 @@ import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { PREDECESSOR_KEY, predecessorOf } from "paseo-plugin-core/contracts/continuity";
 import { describe, expect, it, vi } from "vitest";
 import { AgentWork } from "../server/agent-work.ts";
-import { CompactionCancellations } from "../server/cancellations.ts";
 import {
   type HandoffContext,
   HandoffCoordinator,
@@ -240,7 +239,7 @@ describe("HandoffCoordinator.settle", () => {
       work,
       report,
       { send: async () => ({ status: "sent", notificationId: "ok" }) },
-      { isFinishing: () => false, cancellations: new CompactionCancellations() },
+      { isFinishing: () => false },
       handoffs,
     );
     await handoffs.request(world.context, "next", live());

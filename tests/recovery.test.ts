@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentWork } from "../server/agent-work.ts";
-import { CompactionCancellations } from "../server/cancellations.ts";
 import { queueContinuation } from "../server/continuation.ts";
 import { readIssue } from "../server/notifications.ts";
 import type { PaseoAgentHandle, PaseoApi } from "../server/paseo-types.ts";
@@ -23,7 +22,7 @@ function fixture() {
     work,
     report,
     { send },
-    { isFinishing: live, cancellations: new CompactionCancellations() },
+    { isFinishing: live },
     { unwatch: vi.fn() },
   );
   const ref = agent as unknown as PaseoAgentHandle;
@@ -40,12 +39,28 @@ function fixture() {
       }),
     );
   };
-  return { monitor, api, agent, ref, state, work, send, report, live, observe, advance, record };
+  const resume = (text: string) => queueContinuation(ref, text, work.cancellations);
+  const conflict = () => pendingConflict(ref, work.cancellations);
+  return {
+    monitor,
+    api,
+    agent,
+    resume,
+    conflict,
+    state,
+    work,
+    send,
+    report,
+    live,
+    observe,
+    advance,
+    record,
+  };
 }
 
 async function peerTurn() {
   const test = fixture();
-  const { agent, ref, state } = test;
+  const { agent, resume, state } = test;
   state.status = "running";
   state.activeTurn = { turnId: "peer", startedAt: null };
   state.timeline.push({
@@ -57,9 +72,13 @@ async function peerTurn() {
   const permissions: string[] = [];
   const promote = vi.fn(async () => ({ promoted: true }));
   Object.assign(agent.queue, { promote });
-  Object.assign(agent, { pendingPermissions: permissions });
+  Object.assign(agent, { pendingPermissions: [] });
+  agent.refresh = async () => {
+    Object.assign(agent, { pendingPermissions: [...permissions] });
+    return null;
+  };
   const attempts = vi.spyOn(agent, "send");
-  await queueContinuation(ref, "notes");
+  await resume("notes");
   return { ...test, promote, permissions, attempts, id: state.queue[0]?.id ?? "" };
 }
 
@@ -72,8 +91,8 @@ describe("action recovery on an agent snapshot", () => {
   });
 
   it("finds a queued follow-up after restart and clears it only on a matching transcript row", async () => {
-    const { agent, ref, state, observe, advance, send } = fixture();
-    await queueContinuation(ref, "next step");
+    const { agent, resume, state, observe, advance, send } = fixture();
+    await resume("next step");
     const id = state.queue[0]?.id ?? "";
     observe();
     observe();
@@ -90,9 +109,9 @@ describe("action recovery on an agent snapshot", () => {
   });
 
   it("retries once then alerts the user without a notice that would wake the agent", async () => {
-    const { agent, ref, observe, advance, send } = fixture();
+    const { agent, resume, observe, advance, send } = fixture();
     const attempts = vi.spyOn(agent, "send").mockRejectedValue(new Error("offline"));
-    await queueContinuation(ref, "private instructions");
+    await resume("private instructions");
     observe();
     await advance(45);
     expect(attempts).toHaveBeenCalledTimes(2);
@@ -110,8 +129,8 @@ describe("action recovery on an agent snapshot", () => {
   });
 
   it("notifies once on a held queue and clears the problem on eventual delivery", async () => {
-    const { agent, ref, state, observe, advance, send } = fixture();
-    await queueContinuation(ref, "resume notes");
+    const { agent, resume, state, observe, advance, send } = fixture();
+    await resume("resume notes");
     const id = state.queue[0]?.id ?? "";
     const list = agent.queue.list;
     agent.queue.list = async () => ({ ...(await list()), held: true });
@@ -161,9 +180,9 @@ describe("action recovery on an agent snapshot", () => {
   });
 
   it("does not mistake a failed history read for permission to resend", async () => {
-    const { agent, ref, observe, state, advance, send, report } = fixture();
+    const { agent, resume, observe, state, advance, send, report } = fixture();
     const attempts = vi.spyOn(agent, "send").mockRejectedValue(new Error("lost reply"));
-    await queueContinuation(ref, "notes");
+    await resume("notes");
     vi.spyOn(agent.timeline, "refetch").mockRejectedValue(new Error("timeline outage"));
     observe();
     await advance(60);
@@ -196,17 +215,23 @@ describe("action recovery on an agent snapshot", () => {
   });
 
   it("keeps ownership of an accepted but held item when the send response was lost", async () => {
-    const { agent, ref, observe, state, advance, send } = fixture();
+    const { agent, resume, observe, state, advance, send } = fixture();
     const original = agent.send;
     vi.spyOn(agent, "send").mockImplementation(async (text, options) => {
       await original(text, options);
       throw new Error("lost");
     });
-    await queueContinuation(ref, "notes");
+    await resume("notes");
     const list = agent.queue.list;
     agent.queue.list = async () => ({ ...(await list()), held: true });
+    const writes = vi.spyOn(agent, "setMetadata");
     observe();
     await advance(5);
+    expect(readPending(writes.mock.calls[0]?.[0])).toMatchObject({
+      kind: "resume",
+      delivery: { accepted: true },
+      retrySteer: false,
+    });
     expect(send).toHaveBeenCalledTimes(1);
     expect(state.queue).toHaveLength(1);
     expect(readPending(agent.metadata)).toMatchObject({
@@ -215,11 +240,40 @@ describe("action recovery on an agent snapshot", () => {
     });
   });
 
+  it("remembers a held acceptance through a lost reply, failed save and withdrawal", async () => {
+    const { agent, resume, observe, state, advance, send } = fixture();
+    const dispatch = agent.send;
+    const attempts = vi.spyOn(agent, "send").mockImplementation(async (text, options) => {
+      await dispatch(text, options);
+      throw new Error("lost reply");
+    });
+    await resume("notes");
+    const list = agent.queue.list;
+    agent.queue.list = async () => ({ ...(await list()), held: true });
+    const writes = vi.spyOn(agent, "setMetadata").mockRejectedValue(new Error("offline"));
+    observe();
+    await advance(5);
+    expect(writes).toHaveBeenCalled();
+    state.queue = [];
+    agent.queue.list = list;
+    writes.mockRestore();
+    await advance(6);
+    expect(readPending(agent.metadata)).toMatchObject({
+      kind: "resume",
+      delivery: { accepted: true },
+      retrySteer: false,
+    });
+    await advance(35);
+    expect(attempts).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(readIssue(agent.metadata)?.message).toContain("missing from the transcript");
+  });
+
   it("retries a rate-limited alert without repeating the action", async () => {
-    const { agent, ref, observe, advance, send } = fixture();
+    const { agent, resume, observe, advance, send } = fixture();
     const attempts = vi.spyOn(agent, "send").mockRejectedValue(new Error("not admitted"));
     send.mockResolvedValueOnce({ status: "rate_limited" });
-    await queueContinuation(ref, "notes");
+    await resume("notes");
     observe();
     await advance(40);
     expect(readIssue(agent.metadata)).toBeDefined();
@@ -229,10 +283,10 @@ describe("action recovery on an agent snapshot", () => {
   });
 
   it("keeps the problem visible and finishes the action even if both notifications fail", async () => {
-    const { agent, ref, observe, advance, send } = fixture();
+    const { agent, resume, observe, advance, send } = fixture();
     const attempts = vi.spyOn(agent, "send").mockRejectedValue(new Error("not admitted"));
     send.mockRejectedValue(new Error("notification service unavailable"));
-    await queueContinuation(ref, "notes");
+    await resume("notes");
     observe();
     await advance(15);
     expect(readIssue(agent.metadata)?.message).toContain("resume");
@@ -247,20 +301,20 @@ describe("action recovery on an agent snapshot", () => {
   });
 
   it("does not block a tool called in the confirmed resume turn before the next timer", async () => {
-    const { agent, ref, state } = fixture();
-    await queueContinuation(ref, "next step");
+    const { agent, resume, conflict, state } = fixture();
+    await resume("next step");
     const id = state.queue[0]?.id ?? "";
     state.timeline.push({ turnId: "t", text: "next step", messageId: id, senderId: agent.id });
-    expect(await pendingConflict(ref)).toContain("pending");
+    expect(await conflict()).toContain("pending");
     state.queue = [];
-    expect(await pendingConflict(ref)).toBeUndefined();
+    expect(await conflict()).toBeUndefined();
     expect(agent.metadata).toEqual({});
   });
 
   it("does not retry after an explicit Stop between failed attempts", async () => {
-    const { agent, ref, monitor, api, observe, advance } = fixture();
+    const { agent, resume, monitor, api, observe, advance } = fixture();
     const attempts = vi.spyOn(agent, "send").mockRejectedValue(new Error("not admitted"));
-    await queueContinuation(ref, "next step");
+    await resume("next step");
     observe();
     await monitor.turnCanceled(api, agent.id, "peer-turn", "stop");
     await advance(15);
@@ -362,13 +416,13 @@ describe("action recovery on an agent snapshot", () => {
   });
 
   it("retains a held receipt even across Stop after a lost response", async () => {
-    const { agent, monitor, api, ref, state, advance } = fixture();
+    const { agent, monitor, api, resume, state, advance } = fixture();
     const send = agent.send;
     agent.send = async (text, options) => {
       await send(text, options);
       throw new Error("lost");
     };
-    await queueContinuation(ref, "notes");
+    await resume("notes");
     const list = agent.queue.list;
     agent.queue.list = async () => ({ ...(await list()), held: true });
     await monitor.turnCanceled(api, agent.id, "turn1", "stop");
@@ -381,10 +435,10 @@ describe("action recovery on an agent snapshot", () => {
   });
 
   it("retries a rate-limited warning independently of the timeline outage", async () => {
-    const { agent, ref, observe, advance, send } = fixture();
+    const { agent, resume, observe, advance, send } = fixture();
     send.mockResolvedValueOnce({ status: "rate_limited" });
     vi.spyOn(agent, "send").mockRejectedValue(new Error("lost reply"));
-    await queueContinuation(ref, "notes");
+    await resume("notes");
     vi.spyOn(agent.timeline, "refetch").mockRejectedValue(new Error("timeline outage"));
     observe();
     await advance(120);
@@ -392,15 +446,15 @@ describe("action recovery on an agent snapshot", () => {
   });
 
   it("observes a replacement action promptly even while a prior warning is rate-limited", async () => {
-    const { agent, ref, monitor, api, observe, advance, send, state } = fixture();
+    const { agent, resume, monitor, api, observe, advance, send, state } = fixture();
     send.mockResolvedValueOnce({ status: "rate_limited" });
     const attempts = vi.spyOn(agent, "send").mockRejectedValue(new Error("not admitted"));
-    await queueContinuation(ref, "first");
+    await resume("first");
     observe();
     await advance(15);
     expect(readIssue(agent.metadata)?.retryAt).toBeDefined();
     attempts.mockRestore();
-    await queueContinuation(ref, "replacement");
+    await resume("replacement");
     const [queued] = state.queue;
     state.queue = [];
     state.timeline.push({
@@ -419,8 +473,8 @@ describe("action recovery on an agent snapshot", () => {
   });
 
   it("serializes the final check warning with confirmation of the same receipt", async () => {
-    const { agent, ref, observe, advance, state, work, send } = fixture();
-    await queueContinuation(ref, "notes");
+    const { agent, resume, conflict, observe, advance, state, work, send } = fixture();
+    await resume("notes");
     const [message] = state.queue;
     state.queue = [];
     const failed = vi.spyOn(agent.timeline, "refetch").mockRejectedValue(new Error("outage"));
@@ -442,7 +496,7 @@ describe("action recovery on an agent snapshot", () => {
       messageId: message?.id ?? "",
       senderId: agent.id,
     });
-    const confirm = work.run(agent.id, () => pendingConflict(ref));
+    const confirm = work.run(agent.id, () => conflict());
     await advance(1);
     finish();
     await confirm;
@@ -481,9 +535,9 @@ describe("action recovery on an agent snapshot", () => {
   });
 
   it("confirms a self steer with a lost reply from its projected row without sending again", async () => {
-    const { agent, ref, observe, advance } = fixture();
+    const { agent, resume, observe, advance } = fixture();
     const send = vi.spyOn(agent, "send").mockRejectedValue(new Error("lost reply"));
-    await queueContinuation(ref, "continue");
+    await resume("continue");
     const id = send.mock.calls[0]?.[1]?.messageId;
     const row = {
       type: "tool_call",
@@ -632,14 +686,14 @@ describe("action recovery on an agent snapshot", () => {
   it.each(["Stop", "queue hold", "item hold", "hold seen by a tool"] as const)(
     "does not promote after %s even if the queue reopens",
     async (condition) => {
-      const { agent, ref, observe, advance, monitor, api, promote } = await peerTurn();
+      const { agent, conflict, observe, advance, monitor, api, promote } = await peerTurn();
       const list = agent.queue.list;
       agent.queue.list = async () => ({
         held: condition !== "item hold" && condition !== "Stop",
         items: (await list()).items.map((item) => ({ ...item, held: condition === "item hold" })),
       });
       if (condition === "Stop") await monitor.turnCanceled(api, agent.id, "peer", "stop");
-      else if (condition === "hold seen by a tool") await pendingConflict(ref);
+      else if (condition === "hold seen by a tool") await conflict();
       else {
         observe();
         await advance(2);
@@ -728,21 +782,82 @@ describe("action recovery on an agent snapshot", () => {
     expect(promote).not.toHaveBeenCalled();
   });
 
-  it("does not override a permission that appeared during the final queue read", async () => {
+  it("refreshes the permission snapshot after checking the peer turn", async () => {
     const { agent, observe, advance, promote, permissions } = await peerTurn();
     const read = agent.timeline.refetch;
     agent.timeline.refetch = async () => {
-      const list = agent.queue.list;
-      agent.queue.list = async () => {
-        permissions.push("new");
-        return list();
-      };
-      return read();
+      const page = await read();
+      permissions.push("new");
+      return page;
     };
     observe();
     await advance(16);
     expect(permissions.length).toBeGreaterThan(0);
     expect(promote).not.toHaveBeenCalled();
+  });
+
+  it("remembers a held resume item observed only at interruption", async () => {
+    const { agent, monitor, api, advance, promote } = await peerTurn();
+    const list = agent.queue.list;
+    agent.queue.list = async () => ({
+      held: false,
+      items: (await list()).items.map((item) => ({ ...item, held: true })),
+    });
+    const stopped = monitor.turnCanceled(api, agent.id, "peer", "interrupted");
+    agent.queue.list = list;
+    await stopped;
+    await advance(16);
+    expect(promote).not.toHaveBeenCalled();
+    expect(readPending(agent.metadata)).toMatchObject({ kind: "resume", retrySteer: false });
+  });
+
+  it.each(["monitor", "tool"])(
+    "keeps a hold seen by the %s across a metadata outage",
+    async (source) => {
+      const { agent, conflict, observe, advance, promote } = await peerTurn();
+      const list = agent.queue.list;
+      agent.queue.list = async () => ({ ...(await list()), held: true });
+      const writes = vi
+        .spyOn(agent, "setMetadata")
+        .mockRejectedValue(new Error("metadata offline"));
+      if (source === "tool") await expect(conflict()).rejects.toThrow("metadata offline");
+      else {
+        observe();
+        await advance(2);
+      }
+      expect(writes).toHaveBeenCalled();
+      agent.queue.list = list;
+      writes.mockRestore();
+      observe();
+      await advance(16);
+      expect(promote).not.toHaveBeenCalled();
+      expect(readPending(agent.metadata)).toMatchObject({ kind: "resume", retrySteer: false });
+    },
+  );
+
+  it.each([
+    { boundary: "untagged plugin row", prior: undefined, epoch: "e", allowed: false },
+    { boundary: "same turn", prior: "peer", epoch: "e", allowed: false },
+    { boundary: "epoch change", prior: "command", epoch: "new", allowed: false },
+    { boundary: "previous turn", prior: "command", epoch: "e", allowed: true },
+  ])("checks the row before the peer prompt ($boundary)", async ({ prior, epoch, allowed }) => {
+    const { agent, observe, advance, promote } = await peerTurn();
+    const tail = await agent.timeline.refetch();
+    // A row without an ID can split a whole-turn page after an earlier user prompt.
+    const refetch = vi.fn(async ({ direction }: { direction: string }) =>
+      direction === "tail"
+        ? { ...tail, hasOlder: true, startCursor: { seq: 3, epoch: "e" } }
+        : {
+            entries: [{ turnId: prior, item: { type: "plugin" } }],
+            endCursor: { seq: 2, epoch },
+            hasOlder: true,
+            hasNewer: true,
+          },
+    );
+    Object.assign(agent.timeline, { refetch });
+    observe();
+    await advance(15);
+    expect(promote).toHaveBeenCalledTimes(allowed ? 1 : 0);
   });
 
   it("cancels its timers on shutdown", async () => {

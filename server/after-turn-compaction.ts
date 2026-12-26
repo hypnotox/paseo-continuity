@@ -7,7 +7,6 @@ import {
   type TurnActionCancellation,
 } from "../shared/guidance.ts";
 import type { AgentWork } from "./agent-work.ts";
-import { CompactionCancellations } from "./cancellations.ts";
 import { queueContinuation, resumeText } from "./continuation.ts";
 import { type DeliveryAgent, findUserMessage } from "./delivery.ts";
 import type { PaseoAgentHandle, PaseoApi } from "./paseo-types.ts";
@@ -65,7 +64,6 @@ const isOutOfBandTurn = (turnId: string | null) => turnId?.startsWith("autonomou
  */
 export class AfterTurnCompactor {
   readonly #work: AgentWork;
-  readonly cancellations = new CompactionCancellations();
   readonly #finishing = new Set<string>();
   readonly #report: (error: unknown) => void;
 
@@ -81,7 +79,7 @@ export class AfterTurnCompactor {
   ): Promise<AgentToolResult> {
     const { agent } = context;
     return this.#work.run(agent.id, async () => {
-      const begun = await beginTurnAction(agent, "compaction");
+      const begun = await beginTurnAction(agent, "compaction", this.#work.cancellations);
       if ("refusal" in begun) return refusal(begun.refusal);
       const { turnId } = begun;
       const userMessageAt = agent.current()?.lastUserMessageAt ?? null;
@@ -221,14 +219,14 @@ export class AfterTurnCompactor {
     // Observe the hold before an intervening user prompt can release the queue.
     const unwatch = this.#work.watchTurnEnds(agent.id, (end) => {
       if (end.outcome.kind === "canceled") {
-        this.cancellations.record(
+        this.#work.cancellations.record(
           agent,
           messageId,
           end.turnId,
           recovering ? "stop" : end.outcome.reason,
         );
         if (!recovering) {
-          this.#work.run(agent.id, () => this.cancellations.apply(agent)).catch(this.#report);
+          this.#work.run(agent.id, () => this.#work.cancellations.apply(agent)).catch(this.#report);
         }
       }
       if (isOutOfBandTurn(end.turnId)) compactionEnded();
@@ -253,24 +251,24 @@ export class AfterTurnCompactor {
         if (stopped.aborted) return;
         recovering = true;
         await this.#work.run(agent.id, async () => {
-          await this.cancellations.apply(agent);
+          await this.#work.cancellations.apply(agent);
           if (stopped.aborted) return;
           await agent.refresh();
           const pending = readPending(agent.metadata);
           if (pending?.kind !== "compacting" || pending.messageId !== messageId) return;
-          const canSend = () => !stopped.aborted && !this.cancellations.has(agent.id);
+          const canSend = () => this.#work.cancellations.canSend(agent.id);
           const text = await resumeText(agent, pending).catch(() =>
             canSend() ? resumeText(agent, pending) : undefined,
           );
           if (stopped.aborted) return;
           if (text !== undefined && canSend()) {
             if ((await agent.queue.list()).held) {
-              this.cancellations.record(agent, messageId, null, "stop");
+              this.#work.cancellations.record(agent, messageId, null, "stop");
             } else if (canSend()) {
-              await queueContinuation(agent, text, canSend);
+              await queueContinuation(agent, text, this.#work.cancellations);
             }
           }
-          await this.cancellations.apply(agent);
+          await this.#work.cancellations.apply(agent);
         });
       } finally {
         done.abort();
@@ -295,21 +293,20 @@ export class AfterTurnCompactor {
     // the send's acceptance write, while recovery still yields to this waiter.
     const unwatch = this.#work.watchTurnEnds(agent.id, ({ turnId, outcome }) => {
       if (outcome.kind === "canceled")
-        this.cancellations.record(agent, messageId, turnId, outcome.reason);
+        this.#work.cancellations.record(agent, messageId, turnId, outcome.reason);
     });
     return async () => {
-      const canSend = () => !this.#work.stopped.aborted && !this.cancellations.has(agent.id);
       try {
         if (!this.#work.stopped.aborted)
           await queueContinuation(
             agent,
             continueAfterCompaction(action.afterCompactMessage),
-            canSend,
+            this.#work.cancellations,
           );
       } finally {
         unwatch();
-        if (this.cancellations.has(agent.id))
-          await this.#work.run(agent.id, () => this.cancellations.apply(agent));
+        if (this.#work.cancellations.has(agent.id))
+          await this.#work.run(agent.id, () => this.#work.cancellations.apply(agent));
       }
     };
   }

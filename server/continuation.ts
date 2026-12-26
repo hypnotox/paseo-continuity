@@ -1,4 +1,5 @@
 import { canceledByCompaction, continueAfterCompaction } from "../shared/guidance.ts";
+import type { CompactionCancellations } from "./cancellations.ts";
 import { type DeliveryAgent, deliver, newDelivery } from "./delivery.ts";
 import { clearIssue } from "./notifications.ts";
 import type { PaseoAgentHandle } from "./paseo-types.ts";
@@ -51,7 +52,11 @@ export async function resumeText(
 }
 
 /** Replace the command with a resumable delivery in one metadata write. */
-export async function queueContinuation(agent: ResumeAgent, text: string, canSend?: () => boolean) {
+export async function queueContinuation(
+  agent: ResumeAgent,
+  text: string,
+  cancellations: CompactionCancellations,
+) {
   const command = readPending(agent.metadata);
   // Codex can still be compacting at the timeout. Leave that turn undisturbed.
   const route = agent.activeTurn?.turnId.startsWith("autonomous-") ? "queue" : "self";
@@ -62,22 +67,31 @@ export async function queueContinuation(agent: ResumeAgent, text: string, canSen
     ...(command && "messageId" in command ? { commandId: command.messageId } : {}),
   };
   await agent.setMetadata(pendingMetadata(message));
-  await checkContinuation(agent, message, canSend);
+  await checkContinuation(agent, message, cancellations);
 }
 
-async function checkContinuation(agent: ResumeAgent, message: Resume, canSend?: () => boolean) {
+async function checkContinuation(
+  agent: ResumeAgent,
+  message: Resume,
+  cancellations: CompactionCancellations,
+) {
   const result = await deliver(
     agent,
     message.delivery,
-    (delivery) => agent.setMetadata(pendingMetadata({ ...message, delivery })),
+    (delivery, held) =>
+      held && message.retrySteer
+        ? cancellations.disableSteerRetry(agent, { ...message, delivery })
+        : agent.setMetadata(pendingMetadata({ ...message, delivery })),
     Date.now(),
-    canSend,
+    () => cancellations.canSend(agent.id),
   );
   if (result === "confirmed") await agent.setMetadata({ ...pendingMetadata(null), ...clearIssue });
-  if (message.retrySteer && (result === "held" || result === "blocked")) {
-    const delivery = result === "held" ? { ...message.delivery, accepted: true } : message.delivery;
-    await agent.setMetadata(pendingMetadata({ ...message, delivery, retrySteer: false }));
-  }
+  // A newly discovered acceptance already saved the hold in the same write.
+  if (
+    message.retrySteer &&
+    (result === "blocked" || (result === "held" && message.delivery.accepted))
+  )
+    await cancellations.disableSteerRetry(agent, message);
   return result;
 }
 
@@ -118,9 +132,9 @@ function soleResume(
 export async function recoverContinuation(
   agent: PaseoAgentHandle,
   message: Resume,
-  canSend: () => boolean,
+  cancellations: CompactionCancellations,
 ) {
-  const result = await checkContinuation(agent, message, canSend);
+  const result = await checkContinuation(agent, message, cancellations);
   const { delivery } = message;
   const turnId = agent.activeTurn?.turnId;
   if (
@@ -130,19 +144,21 @@ export async function recoverContinuation(
     !delivery.accepted ||
     !turnId ||
     Date.now() - delivery.attemptedAt < STEER_GRACE_MS ||
-    !canSend()
+    !cancellations.canSend(agent.id)
   )
     return result;
 
   const userMessageAt = agent.current()?.lastUserMessageAt;
   const stillSafe = () =>
-    canSend() && canPromote(agent, turnId) && agent.current()?.lastUserMessageAt === userMessageAt;
+    cancellations.canSend(agent.id) &&
+    canPromote(agent, turnId) &&
+    agent.current()?.lastUserMessageAt === userMessageAt;
   const queue = await agent.queue.list();
   const item = queue.items.find((candidate) => candidate.id === delivery.messageId);
   // A slow first steer is still dispatching. Wait until Paseo decides whether to queue it.
   if (!queue.held && !item?.held && item?.state !== "queued") return result;
   // Consume the opportunity before promotion. An uncertain reply must never cause a second interruption.
-  await agent.setMetadata(pendingMetadata({ ...message, retrySteer: false }));
+  await cancellations.disableSteerRetry(agent, message);
   if (!soleResume(queue, agent.id, delivery.messageId) || !stillSafe()) return result;
   if (!(await isPeerTurn(agent, turnId))) return result;
 

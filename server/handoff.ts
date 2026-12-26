@@ -120,7 +120,7 @@ export class HandoffCoordinator {
   request(context: HandoffContext, kickoff: string, signal: AbortSignal): Promise<AgentToolResult> {
     const { agent } = context;
     return this.#work.run(agent.id, async () => {
-      const begun = await beginTurnAction(agent, "handoff");
+      const begun = await beginTurnAction(agent, "handoff", this.#work.cancellations);
       if ("refusal" in begun) return refusal(begun.refusal);
       const { turnId } = begun;
       if ((await context.countLiveSubagents()) > 0) {
