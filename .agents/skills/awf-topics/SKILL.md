@@ -27,7 +27,7 @@ Create a topic with a (possibly nested) ID and at least one quoted selector, or 
 ./awf new topic projection 'internal/projector/**' 'cmd/awf/*'
 ```
 
-Selectors are positive and repository-relative (`*` within one component, `**` across directories). The exact sole selector `paths: ['**']` declares a global topic reported by every `resolve`. `awf help new` owns ID and selector rules.
+Selectors are positive and repository-relative (`*` within one component, `**` across directories). The exact sole selector `paths: ['**']` declares a global topic reported by every `resolve`. `awf help new topic` owns ID and selector rules.
 
 Apply `agentic-artifact-design` (from the required `agentic-skills` package) when creating or editing a topic:
 

@@ -52,7 +52,7 @@ Decide before the first tracked edit and record the choice, reason, and base bra
 ./awf effort worktree add ship-it --suffix tests # .awf/worktrees/ship-it.tests, branch awf/ship-it/tests
 ```
 
-Only `worktree add` requires Git, and it branches from the primary checkout's committed HEAD, so check that the primary checkout is on the base branch first and, if it is not, surface that rather than switching it (`awf help effort` owns naming and creation rules). With a worktree:
+Only `worktree add` requires Git. It branches from the primary checkout's committed HEAD. Verify the primary checkout is on the base branch first. If it is on another branch, surface that and leave the checkout unchanged. See `awf help effort worktree add` for naming and creation rules. With a worktree:
 
 - Keep all local effort files in the primary checkout and tracked docs, topics, and code in the worktree.
 - Pass the worktree path explicitly to delegates, and run document starters from the owning checkout.
